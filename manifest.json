@@ -2,7 +2,7 @@
   "name": "pr-review",
   "displayName": "PR Reviews",
   "version": "1.0.0",
-  "description": "Reviews GitHub PRs with a Claude agent, left as pending reviews for you to publish",
+  "description": "Reviews other people's GitHub PRs with a Claude agent, and runs a fix loop on your own",
   "author": "Liran Funaro",
   "icon": "icon.svg",
   "type": "module",
