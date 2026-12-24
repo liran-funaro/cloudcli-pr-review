@@ -1046,7 +1046,8 @@ if (domAt >= 0) {
   const text = shadow.textContent;
   assert.match(shadow.querySelector('.banner').textContent, /apiKey is empty/, 'problem banner');
   assert.match(shadow.querySelector('.banner').textContent, /patch 28/, 'patch 28 banner');
-  assert.match(shadow.querySelector('.banner').textContent, /patch 29 \(archive, move and remove sessions through the Agent API\) is missing: run the kit's install\.sh, then restart CloudCLI/, 'patch 29 banner');
+  assert.match(shadow.querySelector('.banner').textContent, /patch 29 \(archive, move and remove sessions through the Agent API\) is missing: see how the kit patches CloudCLI, then restart CloudCLI/, 'patch 29 banner');
+  assert.equal(shadow.querySelectorAll('.banner a[href="https://github.com/liran-funaro/cloudcli-kit#how-the-patching-works"]').length, 2, 'each patch note links to the kit');
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
@@ -1486,6 +1487,43 @@ if (domAt >= 0) {
   await tab.mount(c, host);
   await tab.mount(c, host);
   assert.equal(intervals.size, 1, 'a second mount does not leak the first timer');
+  tab.unmount(c);
+  // Setup: with no config file, the tab asks for what a first config needs, in place of the list.
+  let fresh = { configMissing: true, config: { ok: false, problems: ['config file missing: /h/c.json'], repos: [] }, prs: [] };
+  const setupPosts = [];
+  const setupData = { configured: false, login: 'pat', loginError: null, profileName: 'Pat', cloudcliUrl: 'http://127.0.0.1:3001',
+    patches: [{ id: 28, what: 'auto mode', state: 'unknown' }, { id: 29, what: 'put away', state: 'missing' }, { id: 30, what: 'badge', state: 'present' }, { id: 31, what: 'sidebar', state: 'info' }] };
+  let setupAnswer = { error: 'repos must map owner/repo to its clone <b>' };
+  const newHost = { rpc: async (m, p, b) => {
+    if (m === 'POST') { setupPosts.push([p, b]); if (p === 'setup' && !setupAnswer.error) fresh = status; return p === 'setup' ? setupAnswer : fresh; }
+    return p === 'status' ? fresh : p === 'setup' ? setupData : {};
+  } };
+  await tab.mount(c, newHost);
+  const ns = c.firstChild.shadowRoot;
+  const sf = ns.querySelector('form.setup');
+  assert.ok(sf && !ns.querySelector('section'), 'the setup view in place of the list');
+  assert.match(sf.textContent, /gh is logged in as pat/);
+  const sby = (label) => sf.querySelector(`input[aria-label="${label}"]`);
+  assert.deepEqual([sby('CloudCLI address').value, sby('API key').value, sby('API key').type, sby('Your name').value, sf.querySelectorAll('.repo').length],
+    ['http://127.0.0.1:3001', '', 'password', 'Pat', 1], 'the address and name filled in, the key empty, one repo row');
+  assert.deepEqual([...sf.querySelectorAll('li.patch')].map((x) => x.textContent),
+    ['Patch 28: auto mode — checked on first use', 'Patch 29: put away — missing', 'Patch 30: badge — present', 'Patch 31: sidebar'], 'the four patches');
+  assert.equal(sf.querySelector('a[href="https://github.com/liran-funaro/cloudcli-kit#how-the-patching-works"]')?.textContent, 'how the kit patches CloudCLI');
+  sby('API key').value = 'k-typed';
+  sby('Repo').value = 'Acme/app';
+  sby('Clone folder').value = '/w/app';
+  sby('Your name').value = 'Pat Lee';
+  sf.querySelector('button[type="submit"]').click();
+  await tick();
+  assert.deepEqual(setupPosts.at(-1), ['setup', { cloudcliUrl: 'http://127.0.0.1:3001', apiKey: 'k-typed', name: 'Pat Lee', repos: { 'Acme/app': '/w/app' } }], 'what was typed');
+  assert.deepEqual([ns.querySelector('form.setup'), sf.querySelector('p.err').textContent, sby('API key').value], [sf, 'repos must map owner/repo to its clone <b>', 'k-typed'],
+    'a refusal shows in the form, as text, and what was typed stays');
+  await refreshNow();
+  assert.equal(ns.querySelector('form.setup'), sf, 'a refresh tick does not redraw over it');
+  setupAnswer = { ok: true };
+  sf.querySelector('button[type="submit"]').click();
+  await tick();
+  assert.ok(!ns.querySelector('form.setup') && ns.querySelector('section'), 'saved: the list');
   tab.unmount(c);
   const bad = { rpc: async () => { throw new Error('boom'); } };
   await tab.mount(c, bad);
@@ -3391,6 +3429,48 @@ for (const [name, fn] of tests) {
       assert.deepEqual([c.ignoreAuthors, c.skipLabels, c.secretFiles], [['coveralls'], ['go'], ['/s.sh']]);
       const d = S.normalizeConfig({});
       assert.deepEqual([d.ignoreAuthors, d.skipLabels, d.secretFiles, d.skills, d.context, d.name], [[], [], [], { default: [] }, {}, '']);
+    }],
+    ['setup: a first save writes the config, mode 600', async () => {
+      const w = world();
+      assert.equal((await S.handle(w.deps, 'GET', '/status')).configMissing, true);
+      const got = await S.handle(w.deps, 'GET', '/setup');
+      assert.deepEqual([got.configured, got.login, got.loginError, got.profileName, got.cloudcliUrl], [false, 'pat', null, NAME, 'http://127.0.0.1:3001']);
+      const body = { cloudcliUrl: 'http://127.0.0.1:3001', apiKey: 'k-first-123456', name: 'Pat', repos: { [REPO]: w.clone } };
+      for (const [bad, why] of [[{ ...body, apiKey: '' }, /apiKey is empty/], [{ ...body, repos: {} }, /no repos/], [{ ...body, cloudcliUrl: 'x' }, /cloudcliUrl must be/],
+        [{ ...body, repos: { [REPO]: '/no/such/dir' } }, /does not exist/]]) assert.match((await S.handle(w.deps, 'POST', '/setup', bad)).error, why, JSON.stringify(bad));
+      assert.ok(!fs.existsSync(w.paths.config), 'a refused setup writes nothing');
+      assert.deepEqual(await S.handle(w.deps, 'POST', '/setup', body), { ok: true });
+      assert.equal(fs.statSync(w.paths.config).mode & 0o777, 0o600);
+      assert.deepEqual(JSON.parse(fs.readFileSync(w.paths.config, 'utf8')), body);
+      const st = await S.handle(w.deps, 'GET', '/status');
+      assert.deepEqual([st.configMissing, st.config.ok, w.deps.config.apiKey], [false, true, 'k-first-123456'], 'used at once');
+    }],
+    ['setup: an existing config is never overwritten', async () => {
+      const w = world();
+      fs.writeFileSync(w.paths.config, '{"apiKey":"k-old","repos":{}}', { mode: 0o600 });
+      const r = await S.handle(w.deps, 'POST', '/setup', { cloudcliUrl: 'http://127.0.0.1:3001', apiKey: 'k-new', name: '', repos: { [REPO]: w.clone } });
+      assert.equal(r.error, `the config file already exists: ${w.paths.config}`);
+      assert.equal(fs.readFileSync(w.paths.config, 'utf8'), '{"apiKey":"k-old","repos":{}}');
+      assert.equal((await S.handle(w.deps, 'GET', '/setup')).configured, true);
+    }],
+    ['setup: GET never carries the key', async () => {
+      const w = world();
+      await S.handle(w.deps, 'POST', '/setup', { cloudcliUrl: 'http://127.0.0.1:3001', apiKey: 'k-secret-987654', name: 'Pat', repos: { [REPO]: w.clone } });
+      for (const p of ['/setup', '/settings', '/status']) assert.ok(!JSON.stringify(await S.handle(w.deps, 'GET', p)).includes('k-secret-987654'), p);
+      const off = world({ io: { me: async () => { throw new Error('gh: not logged in'); } } });
+      const got = await S.handle(off.deps, 'GET', '/setup');
+      assert.deepEqual([got.login, got.loginError], [null, 'gh: not logged in']);
+    }],
+    ['setup: patches start unknown and learn from use', async () => {
+      const w = world();
+      const states = async () => (await S.handle(w.deps, 'GET', '/setup')).patches.map((p) => p.state);
+      assert.deepEqual(await states(), ['unknown', 'unknown', 'unknown', 'info']);
+      assert.deepEqual((await S.handle(w.deps, 'GET', '/setup')).patches.map((p) => p.id), [28, 29, 30, 31]);
+      await S.handle(w.deps, 'GET', '/badge');
+      await S.runOne(K, w.deps);
+      assert.deepEqual(await states(), ['present', 'unknown', 'present', 'info']);
+      w.deps.state.sessionPatchMissing = true;
+      assert.deepEqual((await S.handle(w.deps, 'GET', '/settings')).patches.map((p) => p.state), ['present', 'missing', 'present', 'info'], 'the settings carry them too');
     }],
     ['config: skillsFrom is "base" or a PR number', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-cfg-'));

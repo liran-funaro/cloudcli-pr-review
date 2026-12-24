@@ -219,6 +219,7 @@ function build(root, host) {
   let info = ''; // the last button's result, as notice is its error
   let settings = null; // the settings panel's data while it is open (GET settings); the list waits under it
   let settingsError = '';
+  let setup = null; // the setup view's data while it shows (no config file yet); the list waits under it
 
   // A button's RPC, then a re-render. A refusal comes back as `{error}`.
   async function act(button, busy, what, call) {
@@ -488,8 +489,8 @@ function build(root, host) {
     if (problems.length || s.autoPatchMissing || s.sessionPatchMissing) {
       const b = el('div', { class: 'banner' });
       for (const t of problems) b.append(el('div', { text: String(t) }));
-      if (s.autoPatchMissing) b.append(el('div', { text: 'CloudCLI patch 28 (allows auto permission mode in the Agent API) is missing: trusted PRs cannot run in auto mode.' }));
-      if (s.sessionPatchMissing) b.append(el('div', { text: 'CloudCLI patch 29 (archive, move and remove sessions through the Agent API) is missing: run the kit\'s install.sh, then restart CloudCLI. Merged and closed PRs keep their sessions and worktrees until then.' }));
+      if (s.autoPatchMissing) b.append(el('div', {}, 'CloudCLI patch 28 (allows auto permission mode in the Agent API) is missing: trusted PRs cannot run in auto mode. See ', kitLink(), '.'));
+      if (s.sessionPatchMissing) b.append(el('div', {}, 'CloudCLI patch 29 (archive, move and remove sessions through the Agent API) is missing: see ', kitLink(), ', then restart CloudCLI. Merged and closed PRs keep their sessions and worktrees until then.'));
       kids.push(b);
     }
     const meta = [s.running ? `running: ${s.running}` : 'idle'];
@@ -517,7 +518,68 @@ function build(root, host) {
     return kids;
   }
 
-  // The settings panel: what the config file holds, the API key and the repos aside, which stay in the file.
+  // Form parts the settings panel and the setup view share.
+  const input = (props, value) => { const i = el('input', props); i.value = value; return i; };
+  const field = (name, control, hint) => el('label', { class: 'field' }, el('span', { class: 'name', text: name }), control, hint && el('span', { class: 'hint', text: hint }));
+  const set = (legend, ...kids) => el('fieldset', {}, el('legend', { text: legend }), ...kids);
+  const text = (label, v) => input({ type: 'text', 'aria-label': label }, v ?? '');
+  const kitLink = () => el('a', { href: 'https://github.com/liran-funaro/cloudcli-kit#how-the-patching-works', target: '_blank', rel: 'noopener', text: 'how the kit patches CloudCLI' });
+  const PATCH_STATE = { present: ' — present', missing: ' — missing', unknown: ' — checked on first use' };
+  const patchSet = (patches) => set('CloudCLI patches', el('p', { class: 'hint' }, 'The plugin runs on plain CloudCLI. These patches from the kit add the rest: see ', kitLink(), '.'),
+    el('ul', {}, ...(patches ?? []).map((p) => el('li', { class: 'patch', text: `Patch ${p.id}: ${p.what}${PATCH_STATE[p.state] ?? ''}` }))));
+
+  // The setup view, while there is no config file: what a first config needs. A refusal keeps the form as typed.
+  function setupView(d) {
+    const url = text('CloudCLI address', d.cloudcliUrl), name = text('Your name', d.profileName);
+    const key = input({ type: 'password', autocomplete: 'off', 'aria-label': 'API key' }, '');
+    const rows = [];
+    const rowsBox = el('div', {});
+    const addRow = () => {
+      const x = { repo: text('Repo', ''), folder: text('Clone folder', '') };
+      rows.push(x);
+      rowsBox.append(el('div', { class: 'repo' }, field('Repo', x.repo, 'owner/repo'), field('Clone folder', x.folder, 'A clone of it on this machine: reviews get worktrees beside it.')));
+    };
+    addRow();
+    const addRepo = el('button', { type: 'button', text: 'Add repo' });
+    addRepo.addEventListener('click', addRow);
+    const err = el('p', { class: 'err' });
+    err.hidden = true;
+    const save = el('button', { type: 'submit', text: 'Save' });
+    const form = el('form', { class: 'settings setup' },
+      el('p', { class: 'meta', text: 'Set up PR Reviews' }), err,
+      set('GitHub', el('p', { text: d.login ? `gh is logged in as ${d.login}: reviews are posted from that account.`
+        : `gh is not logged in (${d.loginError}): run gh auth login in a terminal, then reopen this tab.` })),
+      set('CloudCLI', field('CloudCLI address', url), field('API key', key, 'API key: not set. Create one in Settings > API & Tokens.')),
+      set('Repos', rowsBox, addRepo),
+      set('You', field('Your name', name, 'As reviews say it on GitHub ("posted from …\'s account"). Empty: your GitHub profile name.')),
+      patchSet(d.patches),
+      el('div', { class: 'buttons' }, save));
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      save.disabled = true;
+      const live = rows.filter((x) => x.repo.value.trim());
+      const body = { cloudcliUrl: url.value.trim(), apiKey: key.value, name: name.value.trim(),
+        repos: Object.fromEntries(live.map((x) => [x.repo.value.trim(), x.folder.value.trim()])) };
+      let r;
+      try {
+        r = await host.rpc('POST', 'setup', body);
+      } catch (e) {
+        r = { error: `could not save: ${e?.message || e}` };
+      }
+      save.disabled = false;
+      if (r?.error) {
+        err.textContent = String(r.error);
+        err.hidden = false;
+        return;
+      }
+      setup = null;
+      info = 'PR Reviews is set up: the next poll looks at your repos, or press Refresh.';
+      await load();
+    });
+    return [form];
+  }
+
+  // The settings panel: every key of the config file but promptFile. The API key goes in and never comes back.
   const ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE'];
   async function openSettings(button) {
     button.disabled = true;
@@ -532,11 +594,7 @@ function build(root, host) {
   }
   function settingsPanel(d) {
     const s = d.settings;
-    const input = (props, value) => { const i = el('input', props); i.value = value; return i; };
     const check = (label, on) => { const i = el('input', { type: 'checkbox' }); i.checked = on; return [i, el('label', {}, i, ` ${label}`)]; };
-    const field = (name, control, hint) => el('label', { class: 'field' }, el('span', { class: 'name', text: name }), control, hint && el('span', { class: 'hint', text: hint }));
-    const set = (legend, ...kids) => el('fieldset', {}, el('legend', { text: legend }), ...kids);
-    const text = (label, v) => input({ type: 'text', 'aria-label': label }, v ?? '');
     const list = (label, v) => text(label, (v ?? []).join(', '));
     const names = (i) => i.value.split(/[\s,]+/).filter(Boolean);
     const repos = Object.keys(d.repos);
@@ -596,6 +654,7 @@ function build(root, host) {
         field('Ignored authors', ignore, 'Their PRs are not reviewed, and their comments start no run.'),
         field('Skipped labels', skip, 'Repo labels the agent never picks.'),
         field('Secret files', secrets, 'Files whose values must never appear in a review.')),
+      patchSet(d.patches),
       el('p', { class: 'hint' }, 'Saved in ', el('code', { text: d.file }), '.'),
       el('div', { class: 'buttons' }, save, cancel));
     cancel.addEventListener('click', () => { settings = null; settingsError = ''; load(); });
@@ -638,11 +697,12 @@ function build(root, host) {
 
   let timer = null;
   async function load() {
-    if (settings) return; // the open panel keeps what the user typed: the list refreshes once it closes
+    if (settings || setup) return; // the open panel keeps what the user typed: the list refreshes once it closes
     let kids;
     try {
       last = await host.rpc('GET', 'status');
-      kids = render(last);
+      if (last.configMissing) kids = setupView(setup = await host.rpc('GET', 'setup'));
+      else kids = render(last);
     } catch (e) {
       kids = [el('p', { class: 'err', text: `could not load status: ${e?.message || e}` })];
     }

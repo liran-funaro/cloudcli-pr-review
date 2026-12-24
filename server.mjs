@@ -118,7 +118,7 @@ export function normalizeConfig(raw) {
   return c;
 }
 
-// Never creates the file: the installer does.
+// Never creates the file: the tab's setup view does (POST /setup).
 export function loadConfig(io, file) {
   let raw;
   try {
@@ -1592,6 +1592,7 @@ export function statusJson(deps) {
   const state = stateOf(deps);
   const { perPrMinMinutes: per, pruneDays } = deps.config ? normalizeConfig(deps.config) : DEFAULTS;
   return {
+    configMissing: !fs.existsSync(pathsOf(deps).config),
     config: { ok: !sched.problems.length, problems: sched.problems, repos: sched.repos },
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
@@ -1698,11 +1699,59 @@ const SETTINGS = {
 };
 const SHOWN = Object.keys(SETTINGS).filter((k) => k !== 'apiKey' && k !== 'repos');
 
+// The kit's CloudCLI patches the plugin uses. It learns each one is there only by using it: 28 from an
+// auto-mode run, 29 from a put-away, 30 once the host asked for /badge. 31 is the host's alone.
+const PATCHES = [
+  [28, 'auto mode in the Agent API: trusted authors\' PRs may build and run tests, and the fix loop can start', (st) => st.autoPatchMissing],
+  [29, 'session archive, move and remove in the Agent API: merged and closed PRs are put away, then pruned', (st) => st.sessionPatchMissing],
+  [30, 'a badge on plugin tabs: the red count of PRs that need you', (st) => (st.badgeAskedAt ? false : undefined)],
+  [31, 'the sidebar\'s Reviews tab: review sessions get a tab of their own', () => null],
+];
+const patchesOf = (deps) => {
+  const st = stateOf(deps);
+  return PATCHES.map(([id, what, missing]) => {
+    const m = missing(st);
+    return { id, what, state: m === null ? 'info' : m === undefined ? 'unknown' : m ? 'missing' : 'present' };
+  });
+};
+
 function settingsJson(deps) {
   const file = pathsOf(deps).config;
   const raw = deps.io.readJson(file, null) ?? {};
   const c = normalizeConfig(raw);
-  return { file, apiKeySet: !!c.apiKey, repos: c.repos, settings: Object.fromEntries(SHOWN.map((k) => [k, c[k]])) };
+  return { file, apiKeySet: !!c.apiKey, repos: c.repos, settings: Object.fromEntries(SHOWN.map((k) => [k, c[k]])), patches: patchesOf(deps) };
+}
+
+// The setup view's first run: who gh is logged in as, and the patches. The key never comes back.
+async function setupJson(deps) {
+  let me = null, loginError = null;
+  try {
+    me = await login(deps);
+  } catch (e) {
+    loginError = e.message;
+  }
+  const profileName = me ? (deps.profileName ??= await (deps.io.profileName?.() ?? Promise.resolve('')).catch(() => '')) : '';
+  return { configured: fs.existsSync(pathsOf(deps).config), login: me, loginError, profileName, cloudcliUrl: DEFAULTS.cloudcliUrl, patches: patchesOf(deps) };
+}
+
+// Writes the first config, mode 600 (it holds the key), with defaults for the rest. Never over an existing one.
+async function saveSetup(deps, body) {
+  const file = pathsOf(deps).config;
+  if (fs.existsSync(file)) return { error: `the config file already exists: ${file}` };
+  const given = { cloudcliUrl: body?.cloudcliUrl, apiKey: body?.apiKey, name: body?.name ?? '', repos: body?.repos };
+  const errors = [];
+  if (!given.apiKey) errors.push('apiKey is empty: create an API key in Settings > API & Tokens');
+  if (!isMap(given.repos) || !Object.keys(given.repos).length) errors.push('no repos: add the repo to watch and its clone');
+  else for (const [k, v] of Object.entries(given)) {
+    const why = await SETTINGS[k](v, Object.keys(given.repos), deps);
+    if (why) errors.push(`${k} ${why}`);
+  }
+  if (errors.length) return { error: errors.join('; ') };
+  deps.io.writeJsonAtomic(file, given, 0o600);
+  const { config, problems } = loadConfig(deps.io, file);
+  Object.assign(sched, { problems, repos: config ? Object.keys(config.repos) : [] });
+  if (!problems.length) deps.config = config;
+  return { ok: true };
 }
 
 // Writes the given settings into the config file, keeping every other key as it is, and uses them from now on.
@@ -1738,7 +1787,14 @@ export async function handle(deps, method, target, body) {
   const url = new URL(target, 'http://x');
   if (method === 'GET' && url.pathname === '/status') return statusJson(deps);
   // The host's tab badge (the kit's plugin-badge patch): open, non-draft PRs whose review waits for the user (`needsYou`).
-  if (method === 'GET' && url.pathname === '/badge') return { count: statusJson(deps).prs.filter((p) => p.needsYou).length };
+  if (method === 'GET' && url.pathname === '/badge') {
+    const st = stateOf(deps);
+    if (!st.badgeAskedAt) {
+      st.badgeAskedAt = deps.now();
+      save(deps);
+    }
+    return { count: statusJson(deps).prs.filter((p) => p.needsYou).length };
+  }
   if (method === 'GET' && url.pathname === '/log') {
     const e = stateOf(deps).prs[url.searchParams.get('key')];
     return { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' };
@@ -1757,6 +1813,8 @@ export async function handle(deps, method, target, body) {
   if (method === 'POST' && url.pathname === '/publish-replies') return publishReplies(deps, String(body?.key ?? ''));
   if (method === 'GET' && url.pathname === '/settings') return settingsJson(deps);
   if (method === 'POST' && url.pathname === '/settings') return saveSettings(deps, body?.settings);
+  if (method === 'GET' && url.pathname === '/setup') return setupJson(deps);
+  if (method === 'POST' && url.pathname === '/setup') return saveSetup(deps, body);
   return null;
 }
 
