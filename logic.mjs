@@ -653,3 +653,9 @@ export function envFileEntries(text) {
     .map((m) => [m[1], m[2].trim().replace(/^(["'])(.*)\1$/, '$2')])
     .filter(([, v]) => v);
 }
+
+// A context repo entry, `owner/repo` or `owner/repo@branch`, or null.
+export const parseContextEntry = (s) => {
+  const m = /^([\w.-]+\/[\w.-]+)(?:@([\w./-]+))?$/.exec(typeof s === 'string' ? s : '');
+  return m ? { repo: m[1], branch: m[2] ?? null } : null;
+};

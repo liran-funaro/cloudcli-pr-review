@@ -325,8 +325,7 @@ export async function fetchHead(clone, repo, number, baseRef) {
 }
 
 // The org's other repos, for a review that needs to read them. An owner that is a user, not an org, has none here.
-export const orgRepos = async (org) =>
-  (await rest(`orgs/${org}/repos?per_page=100`)).filter((r) => !r.archived).map((r) => ({ repo: r.full_name, branch: r.default_branch }));
+export const defaultBranch = async (repo) => (await run('gh', ['api', `repos/${repo}`, '--jq', '.default_branch'])).trim();
 
 // A plugin-owned copy of `repo` at `branch`'s tip, never one of the user's checkouts. Shallow, and put back
 // exactly on every refresh, so whatever a run changed in it is gone by the next.

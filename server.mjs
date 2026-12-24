@@ -27,12 +27,13 @@ const DEFAULTS = {
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: [], ignoreAuthors: ['coveralls'], promptFile: null,
   secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, skills: { default: [] },
   autoPublish: true, skipLabels: ['go'], // `go` ("Pull requests that update go code") fits every PR of a Go repo
+  context: {}, // per repo: the repos opened to its reviews, read-only (`owner/repo` or `owner/repo@branch`)
   skillsFrom: {}, // per repo: where the review skills come from, 'base' (the default) or an open PR's number
 };
 const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
   'Read(~/.local/share/cloudcli-pr-review/**)', 'Edit(~/.local/share/cloudcli-pr-review/**)', 'Write(~/.local/share/cloudcli-pr-review/**)',
-  'Edit(~/.cache/cloudcli-pr-review/**)', 'Write(~/.cache/cloudcli-pr-review/**)', // the org's other repos, read-only
+  'Edit(~/.cache/cloudcli-pr-review/**)', 'Write(~/.cache/cloudcli-pr-review/**)', // the context repos, read-only
   'Bash(node *handoff.mjs*)', // the fix loop's hand-off is the fixer's, never a review session's
 ];
 // Read-only runs also deny every tool that would ask: nobody answers, so it would only hang until the timeout.
@@ -576,7 +577,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
     excluded.add(clone);
   }
   const mode = L.chooseMode(pr.association, cfg.trustedAssociations);
-  const related = await relatedRepos(e.repo, deps, run);
+  const related = await contextRepos(e, deps, run);
   writeIfDifferent(path.join(wt.path, '.claude', 'settings.local.json'), settingsLocal(mode, related.map((r) => r.dir)));
   // Recorded before they are put in place, with the worktree, so a crash partway leaves what to put back.
   Object.assign(e, { worktree: wt.path, skillsDirs: skills.map((s) => s.dir) });
@@ -609,7 +610,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   } else fs.rmSync(handoffFile, { force: true });
   if (e.author === me) notes.push(`This is the user's own PR: the review is for them, and the plugin holds it for them, never publishing it on its own. Write \`body\` and the comments to them as the author. \`agentApproved\` says whether the user can ask others for review.`);
   if (related.length) {
-    notes.push([`The other ${e.repo.split('/')[0]} repos, each at its default branch's tip, refreshed for this run: read them to check the PR against the code and documents it touches, uses or describes. They are read-only copies: change nothing there, and their skills are not this review's.`,
+    notes.push([`Context repos for this review, each at its branch's tip, refreshed for this run: read them to check the PR against the code and documents it touches, uses or describes. They are read-only copies: change nothing there, and their skills are not this review's.`,
       ...related.map((r) => `- ${r.repo} (${r.branch} ${r.sha.slice(0, 8)}): ${r.dir}`)].join('\n'));
   }
   if (skills.length) {
@@ -676,22 +677,17 @@ async function prepare(e, cfg, deps, clone, me, run) {
     loop, loopOpts, external };
 }
 
-// Every other repo of the PR's org, refreshed: a copy that can't be is left out of this run, not a reason to stop it.
-async function relatedRepos(repo, deps, run) {
-  const org = repo.split('/')[0];
-  let repos;
-  try {
-    repos = (await deps.io.orgRepos(org)).filter((r) => r.repo !== repo);
-  } catch (err) {
-    run.details.push(`the other ${org} repos are not open to this run: listing them failed (${err.message})`);
-    return [];
-  }
-  const out = await Promise.all(repos.map(async (r) => {
-    const dir = path.join(pathsOf(deps).refs, r.repo);
+// The repos the config lists as this repo's context, each refreshed at its branch (the default one unless
+// pinned): a copy that can't be is left out of this run, not a reason to stop it.
+async function contextRepos(e, deps, run) {
+  const entries = (normalizeConfig(deps.config).context[e.repo] ?? []).map(L.parseContextEntry).filter((x) => x && x.repo !== e.repo);
+  const out = await Promise.all(entries.map(async ({ repo, branch }) => {
+    const dir = path.join(pathsOf(deps).refs, repo);
     try {
-      return { ...r, dir, sha: await deps.io.refCopy(dir, r.repo, r.branch) };
+      const b = branch ?? await deps.io.defaultBranch(repo);
+      return { repo, branch: b, dir, sha: await deps.io.refCopy(dir, repo, b) };
     } catch (err) {
-      run.details.push(`${r.repo} is not open to this run: refreshing its copy failed (${err.message})`);
+      run.details.push(`${repo} is not open to this run: refreshing its copy failed (${err.message})`);
       return null;
     }
   }));

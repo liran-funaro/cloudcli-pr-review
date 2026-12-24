@@ -603,6 +603,11 @@ const tests = [
     assert.ok(L.reviewBody('sum', '', 'Dana').startsWith(L.disclosure('Dana')));
     assert.match(L.disclosure('Dana'), /posted automatically from Dana's account/);
   }],
+  ['context: parseContextEntry', () => {
+    assert.deepEqual(L.parseContextEntry('a/b'), { repo: 'a/b', branch: null });
+    assert.deepEqual(L.parseContextEntry('a/b@x/y'), { repo: 'a/b', branch: 'x/y' });
+    for (const bad of ['a', 'a/b/c', 'a/b@', '', ' a/b']) assert.equal(L.parseContextEntry(bad), null, bad);
+  }],
   ['compat: old field names read as the new ones', () => {
     assert.deepEqual(C.upgradePosted({ id: 'R', comments: [{ id: 'c1', liran: true }, { id: 'c2', user: false, liran: true }] }).comments, [{ id: 'c1', user: true }, { id: 'c2', user: false }]);
     assert.deepEqual(C.upgradeLoop({ replies: { X: { body: 'b', fromLiran: true } }, written: { Y: { kind: 'reply', fromLiran: false } } }),
@@ -1669,7 +1674,7 @@ for (const [name, fn] of tests) {
       latestSubmittedReviewSha: async () => null,
       discussion: async () => '# Discussion\n',
       reviewThreads: async () => [],
-      orgRepos: async () => [],
+      defaultBranch: async () => 'main',
       refCopy: async (dir, repo) => { log('refCopy', [dir, repo]); return 'c0ffee1234'; },
       pendingReview: async () => null,
       sessionRows: async () => [],
@@ -2957,25 +2962,37 @@ for (const [name, fn] of tests) {
         })(),
       ];
     })(),
-    ['run: the org\'s other repos are refreshed, opened read-only to the session and listed in pr.md; one that fails is left out', async () => {
-      const org = [{ repo: REPO, branch: 'main' }, { repo: 'O/rfcs', branch: 'main' }, { repo: 'O/sdk', branch: 'dev' }, { repo: 'O/gone', branch: 'main' }];
-      const w = world({ io: { orgRepos: async (o) => { assert.equal(o, 'O'); return org; },
-        refCopy: async (dir, repo, branch) => { if (repo === 'O/gone') throw new Error('not found'); w.calls.refCopy = [...(w.calls.refCopy ?? []), [dir, repo, branch]]; return 'c0ffee1234'; } } });
+    ['context: only the listed repos are opened, at their branch, read-only, and listed in pr.md', async () => {
+      const w = world({ io: { defaultBranch: async () => 'main',
+        refCopy: async (dir, repo, branch) => { w.calls.refCopy = [...(w.calls.refCopy ?? []), [dir, repo, branch]]; return 'c0ffee1234'; } } });
+      w.deps.config.context = { [REPO]: ['O/lib', 'Other/docs@v2'], 'O/else': ['O/never'] };
       await S.runOne(K, w.deps);
       const refs = (r) => path.join(w.paths.refs, r);
-      assert.deepEqual(w.calls.refCopy, [[refs('O/rfcs'), 'O/rfcs', 'main'], [refs('O/sdk'), 'O/sdk', 'dev']], 'every repo but the one under review');
+      assert.deepEqual(w.calls.refCopy.sort(), [[refs('O/lib'), 'O/lib', 'main'], [refs('Other/docs'), 'Other/docs', 'v2']], 'the copies run in parallel');
       const perms = JSON.parse(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8')).permissions;
-      assert.deepEqual(perms.additionalDirectories, [refs('O/rfcs'), refs('O/sdk')]);
+      assert.deepEqual(perms.additionalDirectories, [refs('O/lib'), refs('Other/docs')]);
       assert.deepEqual(perms.deny, JSON.parse(AUTO_SETTINGS).permissions.deny, 'Edit and Write stay denied there');
       const md = fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8');
-      assert.match(md, /The other O repos, each at its default branch's tip/);
-      assert.ok(md.includes(`- O/sdk (dev c0ffee12): ${refs('O/sdk')}`));
-      assert.doesNotMatch(md, /O\/gone/);
-      assert.equal(w.pr1().status, 'reviewed', 'a copy that fails does not stop the run');
-      const lone = world({ io: { orgRepos: async () => { throw new Error('HTTP 404'); } } });
-      await S.runOne(K, lone.deps);
-      assert.equal(fs.readFileSync(path.join(lone.wt, '.claude', 'settings.local.json'), 'utf8').trim(), AUTO_SETTINGS, 'a user, not an org: no other repos');
-      assert.equal(lone.pr1().status, 'reviewed');
+      assert.match(md, /Context repos for this review, each at its branch's tip, refreshed for this run:/);
+      assert.ok(md.includes(`- Other/docs (v2 c0ffee12): ${refs('Other/docs')}`));
+    }],
+    ['context: no entry opens nothing', async () => {
+      const w = world({ io: { refCopy: async (dir, repo) => { w.calls.refCopy = [...(w.calls.refCopy ?? []), repo]; return 'c0ffee1234'; } } });
+      w.deps.config.context = {};
+      await S.runOne(K, w.deps);
+      assert.equal(w.calls.refCopy, undefined);
+      const perms = JSON.parse(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8')).permissions;
+      assert.equal(perms.additionalDirectories, undefined);
+      assert.doesNotMatch(fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8'), /Context repos/);
+    }],
+    ['context: a copy that fails is left out and noted, and the review still runs', async () => {
+      const w = world({ io: { defaultBranch: async () => 'main',
+        refCopy: async (dir, repo) => { if (repo === 'O/gone') throw new Error('not found'); return 'c0ffee1234'; } } });
+      w.deps.config.context = { [REPO]: ['O/gone', 'O/lib'] };
+      await S.runOne(K, w.deps);
+      assert.match(w.pr1().statusDetail ?? '', /O\/gone is not open to this run/);
+      assert.doesNotMatch(fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8'), /- O\/gone/);
+      assert.equal(w.pr1().status, 'reviewed');
     }],
     ...(() => {
       // the user's c2 edited and c3 removed; the real applyPlan with a GraphQL fake that fails on mutation `failAt`.
