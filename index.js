@@ -504,7 +504,8 @@ function build(root, host) {
     kids.push(el('p', { class: 'meta' }, refresh, gear, meta.join(' · ')));
     if (notice) kids.push(el('p', { class: 'err', text: notice }));
     if (info) kids.push(el('p', { class: 'meta', text: info }));
-    const open = s.prs.filter((p) => !ended(p));
+    const watched = s.prs.filter((p) => !p.frozen); // a removed repo's PRs wait, untouched, in their own section
+    const open = watched.filter((p) => !ended(p));
     const repos = [...new Set([...(s.config?.repos ?? []), ...open.map((p) => p.repo)])];
     for (const repo of repos) {
       const prs = open.filter((p) => p.repo === repo);
@@ -513,7 +514,9 @@ function build(root, host) {
         ...n('published', (p) => p.status === 'published-review'), ...n('approved', (p) => p.approved)];
       kids.push(group(repo, counts, prs.sort((a, b) => rank(a) - rank(b) || prio(a) - prio(b) || b.number - a.number).map(row))); // newest first, as GitHub lists
     }
-    const done = s.prs.filter(ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+    const frozen = s.prs.filter((p) => p.frozen).sort((a, b) => b.number - a.number);
+    if (frozen.length) kids.push(group('Not watched', [frozen.length], frozen.map(row)));
+    const done = watched.filter(ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
     if (done.length) kids.push(group('Merged and closed', [done.length], done.map(row)));
     return kids;
   }

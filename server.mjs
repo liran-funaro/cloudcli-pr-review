@@ -138,6 +138,9 @@ export function loadConfig(io, file) {
   return { config, problems };
 }
 
+// A PR of a repo the config no longer lists is frozen, never deleted: no runs, no prune, no hand-off taken,
+// no badge count. Added back, the repo picks up where it left off.
+const frozen = (e, cfg) => !!cfg?.repos && !(e.repo in cfg.repos);
 const upgradeState = (st) => ({ ...st, prs: Object.fromEntries(Object.entries(st.prs ?? {}).map(([k, e]) => [k, C.upgradeEntry(e)])) });
 const stateOf = (deps) => (deps.state ??= L.releaseBodyBug(upgradeState(deps.io.readJson(pathsOf(deps).state, null) ?? { repos: {}, prs: {} })));
 const save = (deps) => deps.io.writeJsonAtomic(pathsOf(deps).state, deps.state);
@@ -247,7 +250,7 @@ export async function pollOnce(deps) {
   await restsDue(deps, errors);
   // A fixer request that never got in (409, a restart): the same round, sent again.
   for (const e of Object.values(state.prs)) {
-    if (e.fixOpen && e.fixUndelivered && !BUSY.includes(e.status)) await nextRound(e, deps, { resend: true }).catch((err) => errors.push(`${e.key}: fix loop: ${err.message}`));
+    if (e.fixOpen && e.fixUndelivered && !BUSY.includes(e.status) && !frozen(e, cfg)) await nextRound(e, deps, { resend: true }).catch((err) => errors.push(`${e.key}: fix loop: ${err.message}`));
   }
   save(deps);
   return { errors };
@@ -322,7 +325,7 @@ async function syncEnded(state, cfg, deps, errors) {
       }
     }
     for (const e of Object.values(state.prs)) {
-      if (!L.TERMINAL.includes(e.status) || !(now - e.endedAt >= cfg.pruneDays * DAY)) continue;
+      if (frozen(e, cfg) || !L.TERMINAL.includes(e.status) || !(now - e.endedAt >= cfg.pruneDays * DAY)) continue;
       const clone = cfg.repos[e.repo];
       try {
         for (const sid of sessionsOf(e)) await step(`removing session ${sid}`, io.removeSession({ ...api, sessionId: sid }));
@@ -1015,7 +1018,7 @@ const held = (e) => !e.manual && e.status === 'failed' && e.statusDetail?.starts
 
 function startNext(deps) {
   if (sched.running || sched.problems.length || !deps.config) return;
-  const entries = Object.values(stateOf(deps).prs).filter((e) => !sched.skip.has(e.key) && !held(e));
+  const entries = Object.values(stateOf(deps).prs).filter((e) => !sched.skip.has(e.key) && !held(e) && !frozen(e, deps.config));
   const review = L.pickNext(entries, deps.now(), normalizeConfig(deps.config).perPrMinMinutes);
   const key = review ?? L.pickRank(entries, deps.now(), SCALE_ID); // a review always goes first
   if (!key) return;
@@ -1273,7 +1276,7 @@ async function publishReplies(deps, key) {
 // Rests the fixer's callback or a failed write left due, for PRs not running now.
 async function restsDue(deps, errors = []) {
   for (const e of Object.values(stateOf(deps).prs)) {
-    if (!e.fixRestDue || BUSY.includes(e.status) || sched.running === e.key) continue;
+    if (!e.fixRestDue || BUSY.includes(e.status) || sched.running === e.key || frozen(e, deps.config)) continue;
     await restLoop(e, deps).catch((err) => errors.push(`${e.key}: fix loop: ${err.message}`));
   }
 }
@@ -1316,7 +1319,7 @@ export async function sweepInbox(deps) {
       reject(`${h?.key ?? 'no "key"'}: the PR has no fixer`);
       continue;
     }
-    if (BUSY.includes(e.status) || sched.running === e.key) continue;
+    if (BUSY.includes(e.status) || sched.running === e.key || frozen(e, deps.config)) continue; // a frozen one waits for its repo
     const rec = recordDir(deps, e.repo, e.number);
     // An id the request did not name (an old or a forged file) is dropped; one gone from the draft is pruned after the review.
     const req = deps.io.readJson(path.join(rec, 'fix-request.json'), null);
@@ -1597,7 +1600,7 @@ export function statusJson(deps) {
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
-      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
+      key: e.key, repo: e.repo, number: e.number, frozen: frozen(e, deps.config), title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
       association: e.association ?? null, authorBlocked: !!e.authorBlocked,
       publishable: e.status === 'reviewed' && !e.published && !idle(e, deps), // the stored status: a queued or ranking row shows Publish, off
       publishedAt: e.publishedAt ?? null,
@@ -1618,7 +1621,7 @@ export function statusJson(deps) {
       agentApproved: L.agentApproved(e),
       doubts: doubtsOf(e, deps),
       pending: e.status === 'reviewed' && !e.published ? pendingOf(e, deps) : [], // what the open draft holds
-    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.fixState ? fixNeedsYou(p) : (p.status === 'pending-review' || (p.agentApproved && !p.mine))) })), // what the tab badge counts; the user never approves their own
+    })).map((p) => ({ ...p, needsYou: !p.frozen && !p.draft && !p.endedAt && !p.dependsOn.length && (p.fixState ? fixNeedsYou(p) : (p.status === 'pending-review' || (p.agentApproved && !p.mine))) })), // what the tab badge counts; the user never approves their own
   };
 }
 
@@ -1688,8 +1691,11 @@ const SETTINGS = {
     ? null : 'must give each configured repo "base" or a PR number'),
   repos: async (v, repos, deps) => {
     if (!isMap(v) || !Object.entries(v).every(([r, d]) => isRepo(r) && typeof d === 'string' && d)) return 'must map owner/repo to the folder of its clone';
+    const was = normalizeConfig(deps.io.readJson(pathsOf(deps).config, null) ?? {}).repos;
     for (const [r, d] of Object.entries(v)) {
       const dir = tilde(d);
+      const wts = was[r] && was[r] !== dir ? Object.values(stateOf(deps).prs).filter((e) => e.repo === r && e.worktree && fs.existsSync(e.worktree)).map((e) => e.worktree) : [];
+      if (wts.length) return `cannot change ${r}'s checkout while it has worktrees: ${wts.join(', ')}`;
       if (!fs.existsSync(dir)) return `must map owner/repo to its clone: ${r}: ${d} does not exist`;
       const remote = await deps.io.remoteRepo(dir).catch(() => null);
       if (remote !== r) return `must map owner/repo to its clone: ${r}: ${d} is a clone of ${remote ?? 'no GitHub repo'}`;
@@ -1801,6 +1807,8 @@ export async function handle(deps, method, target, body) {
   }
   if (method === 'GET' && url.pathname === '/sessions') return { sessions: await fixerSessions(deps, url.searchParams.get('key')) };
   if (method === 'POST' && ['/poll', '/run', '/apply', '/publish', '/publish-replies', '/fixer', '/fix-continue'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
+  const e = method === 'POST' && body?.key ? stateOf(deps).prs[String(body.key)] : null;
+  if (e && frozen(e, deps.config)) return { error: `${e.repo} is not watched: add it back in Settings` };
   if (method === 'POST' && url.pathname === '/fixer') return assignFixer(deps, String(body?.key ?? ''), typeof body?.sessionId === 'string' ? body.sessionId : null);
   if (method === 'POST' && url.pathname === '/fix-continue') return continueFix(deps, String(body?.key ?? ''));
   if (method === 'POST' && url.pathname === '/poll') {

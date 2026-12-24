@@ -1019,6 +1019,7 @@ if (domAt >= 0) {
       mini(36, 'waiting', { rankSoon: true }),
       mini(37, 'pending-review', { priority: 'P0', priorityWhy: 'urgent', dependsOn: [{ number: 32, commits: ['a'], open: true }] }),
       mini(38, 'published-review', { dependsOn: [{ number: 5, commits: ['c'], open: false }] }),
+      mini(60, 'pending-review', { key: 'Acme/old#60', repo: 'Acme/old', frozen: true, needsYou: false, prUrl: 'https://github.com/Acme/old/pull/60' }),
       mini(39, 'skipped', { author: 'syn', association: 'FIRST_TIME_CONTRIBUTOR', authorBlocked: true, mode: 'default', statusDetail: 'not a contributor' }),
       mini(50, 'reviewed', { author: 'pat', mine: true }),
       mini(52, 'reviewed', { author: 'pat', mine: true, fixer: { sessionId: 's-52', name: 'PR 52 work' }, fixState: 'fixing', statusDetail: 'fixing (round 2)' }),
@@ -1049,10 +1050,12 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /patch 29 \(archive, move and remove sessions through the Agent API\) is missing: see how the kit patches CloudCLI, then restart CloudCLI/, 'patch 29 banner');
   assert.equal(shadow.querySelectorAll('.banner a[href="https://github.com/liran-funaro/cloudcli-kit#how-the-patching-works"]').length, 2, 'each patch note links to the kit');
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
-  assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
+  assert.equal(shadow.querySelectorAll('section').length, 4, 'one section per repo, one for repos no longer watched, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Acme/app · 19 open · 4 pending · 2 published · 3 approved', 'Acme/empty · 0 open', 'Merged and closed · 3'],
-    'merged and closed PRs go last, in one section for all repos; each header counts its rows');
+  assert.deepEqual(heads, ['Acme/app · 19 open · 4 pending · 2 published · 3 approved', 'Acme/empty · 0 open', 'Not watched · 1', 'Merged and closed · 3'],
+    'a removed repo\'s PRs wait in their own section; merged and closed PRs go last, in one section for all repos; each header counts its rows');
+  const frozenRow = [...shadow.querySelectorAll('section')][2].querySelector('.row');
+  assert.deepEqual([frozenRow.querySelector('.num').textContent, !!frozenRow.querySelector('.dot')], ['#60', false], 'the frozen PR, with no blue dot');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
   assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#39', '#36', '#24', '#32', '#30', '#31', '#53', '#52', '#51', '#50', '#21', '#7', '#37', '#35', '#38', '#34'],
@@ -1063,8 +1066,8 @@ if (domAt >= 0) {
   assert.match(dep(37).title, /^Not ready: it carries the commits of #32, which is not merged\. The agent reviews only this PR's own commits; review it yourself once #32 merges and this PR is rebased\.$/);
   assert.deepEqual([dep(38).textContent, dep(38).title], ['rebase after #5', 'Not ready: #5 is no longer open, but this PR still carries its commits. Review it yourself once it is rebased.']);
   assert.equal(tables[1].querySelector('.empty').textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
-  assert.deepEqual(nums(tables[2]), ['#40', '#22', '#25'], 'the newest end first');
-  const endRows = [...tables[2].querySelectorAll('.row')];
+  assert.deepEqual(nums(tables[3]), ['#40', '#22', '#25'], 'the newest end first');
+  const endRows = [...tables[3].querySelectorAll('.row')];
   assert.match(endRows[0].textContent, /Acme\/empty · by carol · removed on the next poll/, 'an ended row shows its repo, and when it is removed');
   assert.match(endRows[1].textContent, /Acme\/app · by bob · removed in 5 days/);
   assert.match(endRows[0].textContent, /worktree kept: uncommitted changes/, 'and why its worktree is kept');
@@ -2557,6 +2560,18 @@ for (const [name, fn] of tests) {
           const kept = JSON.parse(fs.readFileSync(path.join(w.record, fs.readdirSync(w.record).find((f) => f.startsWith('handoff-'))), 'utf8'));
           assert.deepEqual(kept.fixed.map((x) => x.id), ['c1'], 'c9 is not in the request');
         }],
+        ['freeze: a hand-off for a frozen PR waits in the inbox', async () => {
+          const w = mkFix();
+          await w.round();
+          w.drop({ fixed: [{ id: 'c1', note: 'x' }] });
+          const repos = w.deps.config.repos;
+          w.deps.config.repos = { 'O/two': w.clone };
+          assert.equal(await S.sweepInbox(w.deps), 0);
+          assert.deepEqual([w.inbox().length, fs.existsSync(path.join(w.tmp, 'inbox', 'rejected'))], [1, false], 'kept, not rejected');
+          w.deps.config.repos = repos;
+          assert.equal(await S.sweepInbox(w.deps), 1, 'the repo is back: taken');
+          await S.settled();
+        }],
         ['fix loop: two hand-offs before the run make one run, applied in order', async () => {
           const w = mkFix();
           await w.round();
@@ -3471,6 +3486,40 @@ for (const [name, fn] of tests) {
       assert.deepEqual(await states(), ['present', 'unknown', 'present', 'info']);
       w.deps.state.sessionPatchMissing = true;
       assert.deepEqual((await S.handle(w.deps, 'GET', '/settings')).patches.map((p) => p.state), ['present', 'missing', 'present', 'info'], 'the settings carry them too');
+    }],
+    ['freeze: a removed repo\'s PR does not run or count', async () => {
+      const two = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-two-'));
+      tmps.push(two);
+      const w = world({ entries: entry({ status: 'reviewed', myPending: true, needsRun: true }), io: { remoteRepo: async (dir) => (dir === w.clone ? REPO : 'O/two') } });
+      w.deps.config.repos = { [REPO]: w.clone, 'O/two': two };
+      fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config), { mode: 0o600 });
+      assert.deepEqual([S.statusJson(w.deps).prs[0].needsYou, (await S.handle(w.deps, 'GET', '/badge')).count], [true, 1], 'watched, it counts');
+      assert.equal((await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { 'O/two': two } } })).error, undefined);
+      await S.handle(w.deps, 'POST', '/poll');
+      await S.settled();
+      assert.equal(w.calls.runAgent, undefined, 'not picked');
+      const row = S.statusJson(w.deps).prs[0];
+      assert.deepEqual([row.frozen, row.needsYou, (await S.handle(w.deps, 'GET', '/badge')).count], [true, false, 0]);
+      assert.match((await S.handle(w.deps, 'POST', '/run', { key: K })).error, /^O\/r is not watched: add it back in Settings$/, 'nor run by hand');
+      assert.deepEqual([w.pr1().status, w.pr1().needsRun], ['reviewed', true], 'left as it was');
+    }],
+    ['freeze: an ended PR of a removed repo is not pruned', async () => {
+      const w = world({ prs: { 'O/two': [] }, entries: entry({ status: 'merged', needsRun: false, endedAt: T - 30 * 24 * 3600e3, sessionId: 's1', ended: { moved: { s1: null }, worktree: 'removed', archived: true } }) });
+      w.deps.config.repos = { 'O/two': w.clone };
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.calls.removeSession, w.pr1()?.status], [undefined, 'merged'], 'its entry and its sessions stay');
+    }],
+    ['freeze: a checkout with worktrees cannot move', async () => {
+      const two = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-two-'));
+      tmps.push(two);
+      const w = world();
+      fs.mkdirSync(w.wt, { recursive: true });
+      w.deps.state = undefined;
+      fs.writeFileSync(w.paths.state, JSON.stringify({ repos: {}, prs: entry({ worktree: w.wt }) }));
+      fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config), { mode: 0o600 });
+      const r = await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: two } } });
+      assert.equal(r.error, `repos cannot change ${REPO}'s checkout while it has worktrees: ${w.wt}`);
+      assert.equal((await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: w.clone } } })).error, undefined, 'the same folder is no change');
     }],
     ['config: skillsFrom is "base" or a PR number', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-cfg-'));
