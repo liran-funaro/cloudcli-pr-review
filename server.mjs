@@ -95,11 +95,13 @@ const lockOf = (deps) => path.join(path.dirname(pathsOf(deps).state), 'run.lock'
 
 // The line the prompt gives a skill it knows; any other gets the generic one.
 const SKILL_ROLES = {
-  "pr-review": " (the repo's own): its review method, guidelines, checklists, and its comment format (below). Its workflow ends by posting to GitHub: **skip that part**. Stop before its \"present the review\" and posting steps (`gh pr review`, `gh api … /reviews`, `event=COMMENT`). Here, presenting the review means the output block at the end of your reply, and the plugin writes it as a pending draft. `gh` is denied in this worktree anyway, and the context it would fetch is already in `{{CONTEXT}}`. Write the local review document it asks for to `{{CONTEXT}}/PR_{{PR}}_REVIEW.md`, and nowhere else. In a read-only run, Write is denied: skip that file and keep the analysis in your reply.",
+  "pr-review": " (the repo's own): its review method, guidelines, checklists, and its comment format: its Review Comment Format, Comment Labels and Tone Rules govern the comments, on top of the format below. Its workflow ends by posting to GitHub: **skip that part**. Stop before its \"present the review\" and posting steps (`gh pr review`, `gh api … /reviews`, `event=COMMENT`). Here, presenting the review means the output block at the end of your reply, and the plugin writes it as a pending draft. `gh` is denied in this worktree anyway, and the context it would fetch is already in `{{CONTEXT}}`. Write the local review document it asks for to `{{CONTEXT}}/PR_{{PR}}_REVIEW.md`, and nowhere else. In a read-only run, Write is denied: skip that file and keep the analysis in your reply.",
   "development": " (the repo's own): how this repo builds and how its code is meant to be written. Judge the PR against it.",
   "tests": " (the repo's own): how this repo tests. Use it to judge the PR's tests and what is missing. When this run may build and run tests, also use it to run the tests that bear on the change.",
   "ponytail:ponytail-review": ": an over-engineering pass over the diff (what to delete, what the standard library or existing code already does). Keep the findings that matter, each as a comment: on its line, or a file-level comment at the top of the most relevant file.",
 };
+// Which prompt a session was briefed with: the template, and what fills it per repo (its skills, the user's name).
+export const promptIdOf = (template, skills, name) => createHash('sha256').update([template, skillsSection(skills), name].join('\0')).digest('hex').slice(0, 12);
 export const skillsFor = (cfg, repo) => cfg.skills?.[repo] ?? cfg.skills?.default ?? [];
 // The prompt's "Skills to use" section for this repo's list: each skill named with its role, or, with none,
 // general judgment (and the plugin checks no skill calls).
@@ -417,7 +419,7 @@ async function review(e, cfg, deps, run) {
       const fill = (s) => fillIn(s, { ...vars, SKILLS: fillIn(skillsSection(skillsFor(cfg, e.repo)), vars) }); // a role line has placeholders too
       const firstPrompt = fill(template);
       // A session briefed with an older prompt is given the new one in full: the short UPDATE assumes it.
-      const promptId = createHash('sha256').update(template).digest('hex').slice(0, 12);
+      const promptId = promptIdOf(template, skillsFor(cfg, e.repo), name);
       const message = !e.sessionId ? firstPrompt : !e.briefed ? IMPORT + firstPrompt : e.promptId !== promptId ? REBRIEF + firstPrompt : fill(UPDATE);
       // What the agent is shown, for finding its answer after a restart. An interrupted run's record is kept until that is settled.
       // ponytail: a second restart before it is settled loses that run's record, and the PR is asked again.
@@ -1693,12 +1695,16 @@ const SETTINGS = {
     if (!isMap(v) || !Object.entries(v).every(([r, d]) => isRepo(r) && typeof d === 'string' && d)) return 'must map owner/repo to the folder of its clone';
     const was = normalizeConfig(deps.io.readJson(pathsOf(deps).config, null) ?? {}).repos;
     for (const [r, d] of Object.entries(v)) {
-      const dir = tilde(d);
-      const wts = was[r] && was[r] !== dir ? Object.values(stateOf(deps).prs).filter((e) => e.repo === r && e.worktree && fs.existsSync(e.worktree)).map((e) => e.worktree) : [];
+      const dir = path.resolve(tilde(d));
+      // A PR's worktree sits beside the clone it was made from: one anywhere else (a moved clone, or one
+      // removed and added back elsewhere) would be stranded.
+      const wts = Object.values(stateOf(deps).prs).filter((e) => e.repo === r && e.worktree && fs.existsSync(e.worktree)
+        && path.resolve(e.worktree) !== `${dir}.pr-review.${e.number}`).map((e) => e.worktree);
       if (wts.length) return `cannot change ${r}'s checkout while it has worktrees: ${wts.join(', ')}`;
+      if (was[r] && path.resolve(was[r]) === dir) continue; // checked when it was added
       if (!fs.existsSync(dir)) return `must map owner/repo to its clone: ${r}: ${d} does not exist`;
-      const remote = await deps.io.remoteRepo(dir).catch(() => null);
-      if (remote !== r) return `must map owner/repo to its clone: ${r}: ${d} is a clone of ${remote ?? 'no GitHub repo'}`;
+      const remotes = await deps.io.remoteRepos(dir).catch(() => []);
+      if (!remotes.some((x) => x.toLowerCase() === r.toLowerCase())) return `must map owner/repo to its clone: ${r}: ${d} is a clone of ${remotes.join(', ') || 'no GitHub repo'}`;
     }
     return null;
   },

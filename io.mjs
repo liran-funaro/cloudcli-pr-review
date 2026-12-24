@@ -324,12 +324,11 @@ export async function fetchHead(clone, repo, number, baseRef) {
   return (await git(clone, ['rev-parse', `refs/pr-review/${number}`])).trim();
 }
 
-// The org's other repos, for a review that needs to read them. An owner that is a user, not an org, has none here.
-// The GitHub repo a clone's origin points at, `owner/repo`, from its https or ssh URL; null when it has none.
-export async function remoteRepo(dir) {
-  const url = (await run('git', ['-C', dir, 'remote', 'get-url', 'origin']).catch(() => '')).trim();
-  const m = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(url);
-  return m ? m[1] : null;
+// The GitHub repos a clone's remotes point at, `owner/repo`, from their https or ssh URLs: a fork's
+// origin and its upstream both. Empty when it has none.
+export async function remoteRepos(dir) {
+  const out = await run('git', ['-C', dir, 'remote', '-v']).catch(() => '');
+  return [...new Set([...out.matchAll(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?\s/g)].map((m) => m[1]))];
 }
 export const defaultBranch = async (repo) => (await run('gh', ['api', `repos/${repo}`, '--jq', '.default_branch'])).trim();
 

@@ -18,7 +18,9 @@ const NAME = 'Pat'; // the user's name, as the fake GitHub profile gives it
 const opts = { me: 'pat', ignoreAuthors: ['coveralls'] };
 const pr = { repo: 'Acme/app', number: 933, author: 'arner', authorType: 'User', association: 'MEMBER', headSha: 'b' };
 // The shipped prompt's id: a session briefed with it gets the short UPDATE.
-const PROMPT_ID = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8')).digest('hex').slice(0, 12);
+// The prompt a session of the test world was briefed with: its four skills, and the fake profile's name.
+const PROMPT_ID = (await import('./server.mjs')).promptIdOf(fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8'),
+  ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'], NAME);
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
 // The priority every agent block must carry.
 // What every fresh block must carry: the priority pair and the brief.
@@ -598,6 +600,9 @@ const tests = [
     const t = 'see "AI-generated" above';
     assert.equal(L.ownText(t), t);
     assert.equal(L.withMark(t, 'user-added', 'Dana'), t);
+    const quoted = '> <sub>🤖 AI-generated, edited by Bob</sub>\n>\n> We need a guard.\n\nAgreed, but not here.';
+    assert.equal(L.ownText(quoted), quoted, 'a mark quoted in the user\'s reply is their text');
+    assert.equal(L.ownText(L.withMark('We need a guard.', 'agent', 'Dana')), 'We need a guard.', 'the plugin\'s own mark still goes');
   }],
   ['names: the disclosure names the configured user', () => {
     assert.ok(L.reviewBody('sum', '', 'Dana').startsWith(L.disclosure('Dana')));
@@ -1555,12 +1560,12 @@ for (const [name, fn] of tests) {
     const c = path.join(tmp, 'c');
     await io.run('git', ['init', '-q', c]);
     const g = (...a) => io.run('git', ['-C', c, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a]);
-    assert.equal(await io.remoteRepo(c), null, 'remoteRepo: no origin');
+    assert.deepEqual(await io.remoteRepos(c), [], 'remoteRepos: none');
     await g('remote', 'add', 'origin', 'git@github.com:A/b.git');
-    assert.equal(await io.remoteRepo(c), 'A/b', 'remoteRepo: ssh');
-    await g('remote', 'set-url', 'origin', 'https://github.com/A/b-c.d');
-    assert.equal(await io.remoteRepo(c), 'A/b-c.d', 'remoteRepo: https');
+    await g('remote', 'add', 'upstream', 'https://github.com/C/b-c.d');
+    assert.deepEqual((await io.remoteRepos(c)).sort(), ['A/b', 'C/b-c.d'], 'remoteRepos: every remote, ssh and https');
     await g('remote', 'remove', 'origin');
+    await g('remote', 'remove', 'upstream');
     fs.writeFileSync(path.join(c, 'f'), '1');
     await g('add', 'f');
     await g('commit', '-qm', 'a');
@@ -1721,7 +1726,7 @@ for (const [name, fn] of tests) {
       readJson: realIo.readJson, readText: realIo.readText,
       writeJsonAtomic: (p, o, mode) => { log('writeJsonAtomic', p); realIo.writeJsonAtomic(p, o, mode); },
       me: async () => 'pat',
-      remoteRepo: async () => REPO,
+      remoteRepos: async () => [REPO],
       profileName: async () => NAME,
       ghToken: async () => 'gho_faketoken_123456',
       listOpenPRs: async (repo) => { const v = prs[repo]; if (v instanceof Error) throw v; return v ?? []; },
@@ -2102,7 +2107,7 @@ for (const [name, fn] of tests) {
       w.deps.config.skills = { default: [] };
       await S.runOne(K, w.deps);
       assert.match(w.calls.runAgent[0].message, /^The review instructions changed\. These replace the ones you were given before:\n\nYou are reviewing pull request O\/r#1/);
-      assert.equal(w.pr1().promptId, PROMPT_ID, 'the session is now briefed with this prompt');
+      assert.equal(w.pr1().promptId, S.promptIdOf(fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8'), [], NAME), 'the session is now briefed with this prompt, no skills in it');
       assert.equal(w.pr1().status, 'reviewed');
     }],
     ['run: claude-config PR is skipped', async () => {
@@ -3365,6 +3370,16 @@ for (const [name, fn] of tests) {
       await S.runOne(K, missing.deps);
       assert.deepEqual([missing.pr1().status, missing.pr1().statusDetail], ['skipped', 'PR changes Claude settings: .claude/skills/tests/SKILL.md'], 'a required skill the copy lacks loads as the PR has it: held');
     }],
+    ['skills: a change to a repo\'s skills briefs its session again, and pr-review\'s format governs', async () => {
+      const w = world({ replies: [block({ body: 'r', comments: [] }), block({ body: 'r', comments: [] }), block({ body: 'r', comments: [] })] });
+      await S.runOne(K, w.deps);
+      assert.match(w.calls.runAgent[0].message, /its Review Comment Format, Comment Labels and Tone Rules govern the comments/);
+      const again = async () => { Object.assign(w.deps.state.prs[K], { needsRun: true, manual: true }); await S.runOne(K, w.deps); return w.calls.runAgent.at(-1).message; };
+      assert.match(await again(), /^PR O\/r#1 changed/, 'the same skills: the short update');
+      w.deps.config.skills = { default: [], [REPO]: ['tests'] };
+      const m = await again();
+      assert.ok(m.startsWith('The review instructions changed.') && m.includes('**`tests`**') && !m.includes('**`pr-review`**'), 'new skills: the whole prompt again');
+    }],
     ['run: a review with other skills than the last one says so, and reviews the whole PR again', async () => {
       const mk = (skillsTree) => {
         const w = world({ entries: entry({ lastReviewedSha: 'h1', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID, needsRun: true, manual: true, skillsTree }),
@@ -3422,18 +3437,22 @@ for (const [name, fn] of tests) {
       assert.deepEqual([key(), w.deps.config.apiKey], ['k-new', 'k-new'], 'an empty field keeps the stored key');
     }],
     ['settings: a checkout must be a clone of its repo', async () => {
-      const w = world({ io: { remoteRepo: async () => 'O/other' } });
-      const raw = { apiKey: 'k', repos: { [REPO]: w.clone } };
+      const w = world({ io: { remoteRepos: async () => ['O/other'] } });
+      const raw = { apiKey: 'k', repos: {} };
       fs.writeFileSync(w.paths.config, JSON.stringify(raw), { mode: 0o600 });
       const r = await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: w.clone } } });
       assert.match(r.error, new RegExp(`repos must map owner/repo to its clone: ${REPO}: ${w.clone} is a clone of O/other`));
       assert.match((await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: '/no/such/dir' } } })).error, /\/no\/such\/dir does not exist/);
       assert.deepEqual(JSON.parse(fs.readFileSync(w.paths.config, 'utf8')), raw, 'nothing written');
+      w.io.remoteRepos = async () => ['pat/r-fork', 'o/R'];
+      assert.equal((await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: w.clone } } })).error, undefined, 'a fork whose other remote is the repo, in any case');
+      w.io.remoteRepos = async () => { throw new Error('an unchanged entry is not checked again'); };
+      assert.equal((await S.handle(w.deps, 'POST', '/settings', { settings: { pollMinutes: 5, repos: { [REPO]: w.clone } } })).error, undefined, 'a save that leaves the repo as it was');
     }],
     ['settings: a save that adds a repo checks the other keys against it', async () => {
       const two = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-two-'));
       tmps.push(two);
-      const w = world({ io: { remoteRepo: async (dir) => (dir === w.clone ? REPO : 'O/two') } });
+      const w = world({ io: { remoteRepos: async (dir) => [dir === w.clone ? REPO : 'O/two'] } });
       fs.writeFileSync(w.paths.config, JSON.stringify({ apiKey: 'k', repos: { [REPO]: w.clone } }), { mode: 0o600 });
       const r = await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: w.clone, 'O/two': two }, context: { 'O/two': ['O/r'] }, skills: { default: ['x'], 'O/two': ['y'] } } });
       assert.equal(r.error, undefined);
@@ -3490,7 +3509,7 @@ for (const [name, fn] of tests) {
     ['freeze: a removed repo\'s PR does not run or count', async () => {
       const two = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-two-'));
       tmps.push(two);
-      const w = world({ entries: entry({ status: 'reviewed', myPending: true, needsRun: true }), io: { remoteRepo: async (dir) => (dir === w.clone ? REPO : 'O/two') } });
+      const w = world({ entries: entry({ status: 'reviewed', myPending: true, needsRun: true }), io: { remoteRepos: async (dir) => [dir === w.clone ? REPO : 'O/two'] } });
       w.deps.config.repos = { [REPO]: w.clone, 'O/two': two };
       fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config), { mode: 0o600 });
       assert.deepEqual([S.statusJson(w.deps).prs[0].needsYou, (await S.handle(w.deps, 'GET', '/badge')).count], [true, 1], 'watched, it counts');
@@ -3520,6 +3539,9 @@ for (const [name, fn] of tests) {
       const r = await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: two } } });
       assert.equal(r.error, `repos cannot change ${REPO}'s checkout while it has worktrees: ${w.wt}`);
       assert.equal((await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: w.clone } } })).error, undefined, 'the same folder is no change');
+      fs.writeFileSync(w.paths.config, JSON.stringify({ ...w.deps.config, repos: {} }), { mode: 0o600 }); // removed: its PR is frozen, its worktree kept
+      assert.equal((await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: two } } })).error,
+        `repos cannot change ${REPO}'s checkout while it has worktrees: ${w.wt}`, 'nor when it is added back somewhere else');
     }],
     ['config: skillsFrom is "base" or a PR number', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-cfg-'));

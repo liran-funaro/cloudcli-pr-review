@@ -206,7 +206,7 @@ export function statusFor(entry, now) {
 // The bot mark the plugin puts at the top of the AI text it publishes, and the line the review body opens with.
 // "edited by" any name: marks posted under an earlier name, or by an older version, keep matching.
 const markText = (origin, name) => (origin === 'agent' ? '🤖 AI-generated' : origin === 'user-edited' ? `🤖 AI-generated, edited by ${name}` : null);
-const MARK = '(?:\\r?\\n)*<sub>🤖 AI-generated(?:, edited by [^<\\n]{1,100})?<\\/sub>[ \\t]*(?:\\r?\\n)*';
+const MARK = '(?:\\r?\\n)*(?<![^\\n])<sub>🤖 AI-generated(?:, edited by [^<\\n]{1,100})?<\\/sub>[ \\t]*(?:\\r?\\n)*';
 export const disclosure = (name) => `🤖 This review was written by an AI agent (Claude) and posted automatically from ${name}'s account. Comments marked 🤖 are AI-generated.`;
 // The body without its mark, wherever it is (the top now, the foot on comments marked before).
 export const stripMark = (body) => (new RegExp(MARK).test(body) ? body.replace(new RegExp(MARK, 'g'), '\n\n').trim() : body);
