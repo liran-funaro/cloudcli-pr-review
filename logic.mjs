@@ -24,7 +24,7 @@ export const prKey = (repo, number) => `${repo}#${number}`;
 const ignored = (author, { me, ignoreAuthors = [] }) => author === me || ignoreAuthors.includes(author);
 const isBot = (e) => e.authorType === 'Bot' || /\[bot\]$/.test(e.author);
 
-// Liran's own PRs too (his review of them is held for him: see publishAfterRun); his own events never start a run.
+// the user's own PRs too (their review of them is held for them: see publishAfterRun); their own events never start a run.
 export function shouldWatch(pr, { ignoreAuthors = [] }) {
   return pr.authorType !== 'Bot' && !ignoreAuthors.includes(pr.author);
 }
@@ -71,9 +71,9 @@ export function pickRank(entries, now, scale) {
   return entries.find((e) => needsRank(e, now, scale))?.key ?? null;
 }
 
-// A PR by someone with no commit in the repo yet starts no agent work at all: no run, no rank turn. Liran
+// A PR by someone with no commit in the repo yet starts no agent work at all: no run, no rank turn. The user
 // allows the author from the tab, and the allow list covers their later PRs. A CONTRIBUTOR has commits
-// there, so is reviewed read-only as before; a trusted association, and his own PRs, never wait.
+// there, so is reviewed read-only as before; a trusted association, and their own PRs, never wait.
 export const NON_CONTRIBUTORS = ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE'];
 export const authorBlocked = (pr, { trustedAssociations, allowAuthors = [] }, me) => pr.author !== me
   && NON_CONTRIBUTORS.includes(pr.association) && !trustedAssociations.includes(pr.association)
@@ -86,7 +86,7 @@ export function touchesClaudeConfig(paths) {
   return paths.filter((p) => /(^|\/)\.claude(\/|$)/.test(p) || /(^|\/)\.mcp\.json$/.test(p));
 }
 
-// The Claude files a run would load that differ from what Liran allowed with "Review anyway"
+// The Claude files a run would load that differ from what the user allowed with "Review anyway"
 // (`allowed`, path to state, from `fileStates`): none left, and the run needs no new OK.
 export const claudeChanged = (allowed, states) => Object.keys(states).filter((p) => allowed?.[p] !== states[p]);
 
@@ -204,42 +204,43 @@ export function statusFor(entry, now) {
  */
 
 // The bot mark the plugin puts at the top of the AI text it publishes, and the line the review body opens with.
-const MARK_TEXT = { agent: '🤖 AI-generated', 'liran-edited': '🤖 AI-generated, edited by Liran' };
-const MARK = '(?:\\r?\\n)*<sub>🤖 AI-generated(?:, edited by Liran)?<\\/sub>[ \\t]*(?:\\r?\\n)*';
-export const DISCLOSURE = "🤖 This review was written by an AI agent (Claude) and posted automatically from Liran's account. Comments marked 🤖 are AI-generated.";
+// "edited by" any name: marks posted under an earlier name, or by an older version, keep matching.
+const markText = (origin, name) => (origin === 'agent' ? '🤖 AI-generated' : origin === 'user-edited' ? `🤖 AI-generated, edited by ${name}` : null);
+const MARK = '(?:\\r?\\n)*<sub>🤖 AI-generated(?:, edited by [^<\\n]{1,100})?<\\/sub>[ \\t]*(?:\\r?\\n)*';
+export const disclosure = (name) => `🤖 This review was written by an AI agent (Claude) and posted automatically from ${name}'s account. Comments marked 🤖 are AI-generated.`;
 // The body without its mark, wherever it is (the top now, the foot on comments marked before).
 export const stripMark = (body) => (new RegExp(MARK).test(body) ? body.replace(new RegExp(MARK, 'g'), '\n\n').trim() : body);
 const hasMark = (body) => new RegExp(MARK).test(body ?? '');
 // A comment's body with the mark its origin calls for, on its first line: idempotent, and the other variant is replaced.
-// Liran's own comments (`liran-added`) are left exactly as he wrote them.
-export function withMark(body, origin) {
-  const mark = MARK_TEXT[origin];
+// the user's own comments (`user-added`) are left exactly as the user wrote them.
+export function withMark(body, origin, name) {
+  const mark = markText(origin, name);
   return mark ? `<sub>${mark}</sub>\n\n${stripMark(body).trimEnd()}` : body;
 }
-// The context an agree in the agent's audit appends under Liran's comment, marked, with his text above it exactly as he wrote it.
+// The context an agree in the agent's audit appends under the user's comment, marked, with their text above it exactly as the user wrote it.
 const CONTEXT_MARK = '<sub>🤖 AI-added context:</sub>';
 const CONTEXT = /(?:\r?\n)*<sub>🤖 AI-added context:<\/sub>[\s\S]*$/;
 export const stripContext = (body) => body.replace(CONTEXT, '');
 // His comment with this run's context, replacing any earlier one; with none, the earlier one is removed.
 export const withContext = (body, context = '') => {
-  const his = stripContext(body);
-  return context.trim() ? `${his}\n\n${CONTEXT_MARK}\n\n${context.trim()}` : his;
+  const their = stripContext(body);
+  return context.trim() ? `${their}\n\n${CONTEXT_MARK}\n\n${context.trim()}` : their;
 };
 // A comment's own text: no bot mark, and no AI-added context. Origins are told, and the agent shown, by this.
 export const ownText = (body) => stripContext(stripMark(body));
-// The published review's body: the disclosure and the agent's PR summary, when it wrote one, then any body Liran
+// The published review's body: the disclosure and the agent's PR summary, when it wrote one, then any body the user
 // started by hand. With neither it is empty: the marked comments and replies say it all.
-export const reviewBody = (summary, his = '') => {
-  const [s, h] = [summary, his].map((x) => (x ?? '').trim());
-  return [...(s ? [DISCLOSURE, s] : []), h].filter(Boolean).join('\n\n');
+export const reviewBody = (summary, their = '', name) => {
+  const [s, h] = [summary, their].map((x) => (x ?? '').trim());
+  return [...(s ? [disclosure(name), s] : []), h].filter(Boolean).join('\n\n');
 };
 
 // Tags each live comment by who last wrote it, comparing with what the agent last posted.
-// posted.json marks Liran's comments (`liran:true`), so ones the agent kept stay his, and the agent's
-// that he edited (`edited:true`), so they stay `liran-edited`. Bodies are compared, and passed on,
+// posted.json marks the user's comments (`user:true`), so ones the agent kept stay their, and the agent's
+// that the user edited (`edited:true`), so they stay `user-edited`. Bodies are compared, and passed on,
 // without the bot mark (a publish that failed after marking leaves the draft marked) and without the
 // context an audit added. `withContext` is each body with that context kept, for the audit's write;
-// it is not shown to the agent. The review body is his alone (the plugin never writes it to the draft),
+// it is not shown to the agent. The review body is their alone (the plugin never writes it to the draft),
 // so it is passed through untagged.
 export function tagOrigins(live, posted) {
   const was = new Map((posted?.comments ?? []).map((c) => [c.id, c]));
@@ -247,10 +248,10 @@ export function tagOrigins(live, posted) {
   const liveIds = new Set(now.map((c) => c.id));
   const origin = (c) => {
     const p = was.get(c.id);
-    if (!p) return 'liran-added';
-    if (p.edited) return 'liran-edited';
-    if (p.liran) return 'liran-added';
-    return ownText(p.body) !== c.body ? 'liran-edited' : 'agent';
+    if (!p) return 'user-added';
+    if (p.edited) return 'user-edited';
+    if (p.user) return 'user-added';
+    return ownText(p.body) !== c.body ? 'user-edited' : 'agent';
   };
   const raw = new Map((live?.comments ?? []).map((c) => [c.id, c.body]));
   return {
@@ -263,23 +264,23 @@ export function tagOrigins(live, posted) {
   };
 }
 
-// The plan as written to the draft, its AI text marked, so a draft Liran submits on GitHub is marked too:
+// The plan as written to the draft, its AI text marked, so a draft the user submits on GitHub is marked too:
 // the agent's new threads and replies, its edits, and, in a legacy draft, the agent's comments (and the ones
-// he edited) that carry no mark yet. In a draft written since, an unmarked one is one he unmarked: it stays
-// so unless the agent rewrites it. His own comments stay as he wrote them, the context an audit adds under
+// the user edited) that carry no mark yet. In a draft written since, an unmarked one is one the user unmarked: it stays
+// so unless the agent rewrites it. Their own comments stay as the user wrote them, the context an audit adds under
 // them marked on its own.
-export function markAgentText(plan, tagged) {
+export function markAgentText(plan, tagged, name) {
   const agent = (body) => withMark(body, 'agent');
   const gone = new Set(plan.deletes);
   const edited = new Set(plan.edits.map((x) => x.id));
-  const ai = new Map(tagged.comments.filter((c) => c.origin !== 'liran-added' && !gone.has(c.id)).map((c) => [c.id, c]));
-  const keep = (c) => tagged.legacy || c.marked; // a mark he did not take off
+  const ai = new Map(tagged.comments.filter((c) => c.origin !== 'user-added' && !gone.has(c.id)).map((c) => [c.id, c]));
+  const keep = (c) => tagged.legacy || c.marked; // a mark the user did not take off
   const edits = plan.edits.map((x) => {
     const c = ai.get(x.id);
-    return c && (c.origin === 'agent' || keep(c)) ? { ...x, body: withMark(x.body, c.origin) } : x;
+    return c && (c.origin === 'agent' || keep(c)) ? { ...x, body: withMark(x.body, c.origin, name) } : x;
   });
   const backfill = !tagged.legacy ? [] : [...ai.values()].filter((c) => !c.marked && !edited.has(c.id))
-    .map((c) => ({ id: c.id, body: withMark(tagged.withContext?.[c.id] ?? c.body, c.origin) }));
+    .map((c) => ({ id: c.id, body: withMark(tagged.withContext?.[c.id] ?? c.body, c.origin, name) }));
   return { ...plan, edits: [...edits, ...backfill],
     threads: plan.threads.map((t) => ({ ...t, body: agent(t.body) })), replies: plan.replies.map((r) => ({ ...r, body: agent(r.body) })) };
 }
@@ -321,7 +322,7 @@ export function diffAnchors(patch) {
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const nonEmpty = (s) => typeof s === 'string' && s.trim() !== '';
 
-// How soon Liran should look at the PR, most urgent first.
+// How soon the user should look at the PR, most urgent first.
 export const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
 // The PR label each priority gets on its first published review: the tab's pill colours, the prompt's scale.
 export const PRIORITY_LABELS = {
@@ -332,11 +333,11 @@ export const PRIORITY_LABELS = {
 };
 
 // The agent would approve the PR at the commit it last reviewed, no newer commit waits for a run, and
-// Liran has not approved that commit himself. The plugin never approves: this tells him to review and approve it.
+// the user has not approved that commit themselves. The plugin never approves: this tells them to review and approve it.
 export const agentApproved = (e) => e.agentApproved === true && e.agentApprovedSha === e.lastReviewedSha && !e.needsRun
   && !TERMINAL.includes(e.status) && e.myApprovedSha !== e.agentApprovedSha;
 
-// The PRs whose commits `pr` carries: it was branched off them, not off its base, so Liran reviews it
+// The PRs whose commits `pr` carries: it was branched off them, not off its base, so the user reviews it
 // only once they merge and it is rebased. Each is `{number, commits, open}`, `commits` the shared ones
 // in `pr`'s order (oldest first). Of two PRs sharing commits, the one that has all of them, or else the
 // older, is the one depended on. One that left `open` (a squash merge) stays while `pr` still carries its
@@ -352,7 +353,7 @@ export function dependsOn(pr, open, prev = []) {
   return [...live, ...gone];
 }
 
-// How much focus a review of the PR takes, easiest first: for picking one to fit Liran's mood.
+// How much focus a review of the PR takes, easiest first: for picking one to fit the user's mood.
 export const EFFORTS = ['easy', 'medium', 'hard'];
 
 export function effortErrors(d) {
@@ -386,7 +387,7 @@ function shapeErrors(d, saved) {
   if (d.effort !== undefined || d.effortWhy !== undefined) errs.push(...effortErrors(d)); // a block without it: the rank turn asks
   if (d.agentApproved !== undefined && typeof d.agentApproved !== 'boolean') errs.push('"agentApproved" must be true or false');
   if (d.brief !== undefined && typeof d.brief !== 'string') errs.push('"brief" must be a string');
-  else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for Liran, in the sections the prompt names');
+  else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for the user, in the sections the prompt names');
   d.comments.forEach((e, i) => {
     const at = `comments[${i}]`;
     if (!isObj(e)) return errs.push(`${at} must be an object`);
@@ -410,7 +411,7 @@ function shapeErrors(d, saved) {
     if (!Array.isArray(d.removed)) errs.push('"removed" must be an array');
     else d.removed.forEach((r, i) => { if (!isObj(r) || typeof r.id !== 'string') errs.push(`removed[${i}] must be an object with a string "id"`); });
   }
-  if (d.audit !== undefined && !Array.isArray(d.audit)) errs.push('"audit" must be an array: one entry for each of Liran\'s comments');
+  if (d.audit !== undefined && !Array.isArray(d.audit)) errs.push('"audit" must be an array: one entry for each of the user\'s comments');
   else (d.audit ?? []).forEach((a, i) => {
     const at = `audit[${i}]`;
     if (!isObj(a) || typeof a.id !== 'string') return errs.push(`${at} must be an object with a string "id"`);
@@ -427,25 +428,25 @@ function shapeErrors(d, saved) {
  * Checks the agent's block against the draft and turns it into a plan of mutations.
  * `desired` is `{priority, priorityWhy, brief, body?, comments:[{id,body?,reason?} | {path,line?,side?,start_line?,start_side?,body}
  * | {replyTo,body}], removed?:[{id,reason}]}`. A `path` with no `line` is a comment on the whole file.
- * Neither summary is ever written to GitHub: `body` is the PR summary Liran pastes when he submits (`plan.summary`),
- * `brief` is for him alone (`plan.brief`). A block without one keeps the previous one.
+ * Neither summary is ever written to GitHub: `body` is the PR summary the user pastes when the user submits (`plan.summary`),
+ * `brief` is for them alone (`plan.brief`). A block without one keeps the previous one.
  * `saved` lets a block given earlier (saved, recovered, or from the session) through without a priority or a brief.
- * `audit` (`[{id, verdict:'agree'|'doubt', why?, context?}]`) judges each of Liran's comments: a fresh block has one entry
+ * `audit` (`[{id, verdict:'agree'|'doubt', why?, context?}]`) judges each of the user's comments: a fresh block has one entry
  * for each it neither edits nor removes. `plan.audit` is the verdicts with their path and line, or null for a block
- * without one (his comments are then not audited). An agree's `context` goes under his text (`withContext`), as an edit;
+ * without one (their comments are then not audited). An agree's `context` goes under their text (`withContext`), as an edit;
  * an audit without it removes an earlier one.
  */
 // The pr-review skill's severities that block an approval (it writes them as `**Minor**` and so on).
 const BLOCKING = /\*\*(?:Critical|Major|Minor)\*\*/;
-// A finding rated Minor or worse, as the agent writes it (`⚠️ **Minor** 🟡:`, after any `(line N)`) or as Liran does (`Minor:`).
+// A finding rated Minor or worse, as the agent writes it (`⚠️ **Minor** 🟡:`, after any `(line N)`) or as the user does (`Minor:`).
 const RATED = /^\s*(?:\([^)]*\)\s*)?(?:⚠️\s*)?(?:\*\*)?(?:critical|major|minor)\b/i;
-// The published findings still waiting on the author: threads from Liran's account, open and on current code, rated
+// The published findings still waiting on the author: threads from the user's account, open and on current code, rated
 // Minor or worse, that no one else has answered. Not the draft's own (`draftIds`): validateDesired reads those as written.
 export const openFindings = (threads, me, draftIds = new Set()) => threads
   .filter((t) => !t.isResolved && !t.isOutdated && t.comments.nodes.length && t.comments.nodes.every((c) => c.author?.login === me)
     && !draftIds.has(t.comments.nodes[0].id) && RATED.test(ownText(t.comments.nodes[0].body)))
   .map((t) => ({ id: t.id, path: t.path, line: t.line ?? t.originalLine }));
-// The external comments on a PR: review threads anyone but Liran, a bot or an ignored author took part in, and
+// The external comments on a PR: review threads anyone but the user, a bot or an ignored author took part in, and
 // their issue comments and submitted reviews with a body. `issueComments` and `reviews` are REST rows, `threads`
 // the GraphQL review threads. Ids are the thread's, or the comment's or review's node id.
 export function externalOf({ issueComments = [], reviews = [], threads = [] }, opts) {
@@ -469,7 +470,7 @@ export function externalOf({ issueComments = [], reviews = [], threads = [] }, o
 
 const TAKES = ['change', 'no-change'];
 
-// `loop` (loop mode: Liran's own PR with a fixer): `externalIds`, the external comments the reviewer may judge, and
+// `loop` (loop mode: The user's own PR with a fixer): `externalIds`, the external comments the reviewer may judge, and
 // `externalThreads`, the external reviewers' threads, which it never replies to itself.
 export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [], loop = null } = {}) {
   const shape = shapeErrors(desired, saved);
@@ -480,11 +481,11 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
   const once = (id) => (seen.has(id) ? (errors.push(`comment ${id} appears more than once in comments/removed`), false) : seen.add(id));
   const byId = new Map(tagged.comments.map((c) => [c.id, c]));
   const kept = new Set();
-  const plan = { summary: '', brief: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [], audit: null };
-  const touched = new Set(); // Liran's comments the block edits or removes: those take no audit entry
+  const plan = { summary: '', brief: '', deletes: [], edits: [], threads: [], replies: [], userChanges: [], audit: null };
+  const touched = new Set(); // the user's comments the block edits or removes: those take no audit entry
   const hunkOf = (path, side, line) => anchors.get(path)?.[side]?.get(line);
   const change = (c, action, reason, after) =>
-    plan.liranChanges.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, action, reason, before: c.body, after });
+    plan.userChanges.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, action, reason, before: c.body, after });
 
   for (const [i, e] of desired.comments.entries()) {
     if ('id' in e) {
@@ -536,7 +537,7 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
   for (const r of desired.removed ?? []) {
     if (!once(r.id)) continue;
     const c = byId.get(r.id);
-    if (!c || c.origin === 'agent') errors.push(`removed ${r.id} is not one of Liran's comments`);
+    if (!c || c.origin === 'agent') errors.push(`removed ${r.id} is not one of the user's comments`);
     else if (!nonEmpty(r.reason)) errors.push(`removing ${r.id} needs a reason`);
     else { kept.add(r.id); touched.add(r.id); plan.deletes.push(r.id); change(c, 'removed', r.reason, ''); }
   }
@@ -546,15 +547,15 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
     const audited = new Set();
     for (const [i, a] of audit.entries()) {
       const c = byId.get(a.id);
-      if (!c || c.origin === 'agent') { errors.push(`audit[${i}]: ${a.id} is not one of Liran's comments in pending-review.json`); continue; }
+      if (!c || c.origin === 'agent') { errors.push(`audit[${i}]: ${a.id} is not one of the user's comments in pending-review.json`); continue; }
       if (audited.has(a.id)) { errors.push(`audit[${i}]: comment ${a.id} is audited more than once; give it one entry`); continue; }
       audited.add(a.id);
       if (touched.has(a.id)) {
-        errors.push(`comment ${a.id} is both audited and edited or removed: to add context, keep his text and put it in the audit's "context"; to change or remove his comment, give a reason and leave it out of "audit"`);
+        errors.push(`comment ${a.id} is both audited and edited or removed: to add context, keep their text and put it in the audit's "context"; to change or remove their comment, give a reason and leave it out of "audit"`);
         continue;
       }
       plan.audit.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, verdict: a.verdict, why: a.why ?? '' });
-      // The context goes under his text; each audit replaces the last one's, and a doubt or an agree without one removes it.
+      // The context goes under their text; each audit replaces the last one's, and a doubt or an agree without one removes it.
       const now = tagged.withContext?.[c.id] ?? c.body;
       const body = withContext(c.body, a.verdict === 'agree' ? a.context : '');
       if (body === now) continue;
@@ -583,7 +584,7 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       }
     }
   }
-  // Omitted agent comments are deleted; omitted liran-* comments are left alone.
+  // Omitted agent comments are deleted; omitted user-* comments are left alone.
   for (const c of tagged.comments) if (c.origin === 'agent' && !kept.has(c.id)) plan.deletes.push(c.id);
 
   // Approved means nits and suggestions only: a finding the pr-review skill rates Minor or worse, left in the draft, says otherwise.
@@ -604,7 +605,7 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
 }
 
 // A saved answer applied later: the comments it edits or removes must still read as they did when the
-// agent saw them (`seen`: id -> body), or the answer would overwrite what Liran wrote since.
+// agent saw them (`seen`: id -> body), or the answer would overwrite what the user wrote since.
 export function staleEdits(desired, seen, tagged) {
   const live = new Map(tagged.comments.map((c) => [c.id, c.body]));
   // An audited comment too: its verdict was on the text the agent saw.
@@ -615,9 +616,9 @@ export function staleEdits(desired, seen, tagged) {
 
 const quote = (s) => s.split('\n').map((l) => `> ${l}`).join('\n');
 
-// What goes in the log: every change to something Liran wrote, with the reason.
+// What goes in the log: every change to something the user wrote, with the reason.
 export function changeLogSection(plan, at, runLabel) {
-  const items = plan.liranChanges.map((c) => ({ ...c, title: `${c.line == null ? `${c.path} (file)` : `${c.path}:${c.line}`} — ${c.action}` }));
+  const items = plan.userChanges.map((c) => ({ ...c, title: `${c.line == null ? `${c.path} (file)` : `${c.path}:${c.line}`} — ${c.action}` }));
   if (!items.length) return '';
   const parts = items.map((c) =>
     [`### ${c.title}`, `Reason: ${c.reason}`, 'Before:', quote(c.before), ...(c.after ? ['After:', quote(c.after)] : [])].join('\n'));

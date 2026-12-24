@@ -2,7 +2,7 @@
   "name": "pr-review",
   "displayName": "PR Reviews",
   "version": "1.0.0",
-  "description": "Overnight reviews of other people's PRs, left as pending GitHub reviews",
+  "description": "Reviews GitHub PRs with a Claude agent, left as pending reviews for you to publish",
   "author": "Liran Funaro",
   "icon": "icon.svg",
   "type": "module",

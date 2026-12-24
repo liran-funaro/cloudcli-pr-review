@@ -147,7 +147,7 @@ function stateIcon(state) {
   i.append(...GLYPH[state].map(([t, a]) => svg(t, a)));
   return i;
 }
-// GitHub's mergeStateStatus, where it needs Liran to know: CLEAN, DRAFT, HAS_HOOKS and UNKNOWN show nothing.
+// GitHub's mergeStateStatus, where it needs the user to know: CLEAN, DRAFT, HAS_HOOKS and UNKNOWN show nothing.
 const MERGE = {
   DIRTY: ['needs rebase', 'conflict', 'Conflicts with the base branch: the author needs to rebase'],
   BEHIND: ['behind base', 'pending', 'Behind the base branch, which must be up to date to merge'],
@@ -241,7 +241,7 @@ function build(root, host) {
     openLogs.set(key, text);
   }
 
-  // The agent's doubts on Liran's own pending comments come first: they hold the review. The brief is Liran's own and
+  // The agent's doubts on the user's own pending comments come first: they hold the review. The brief is the user's own and
   // never goes to GitHub. The PR summary is the review body when the review is published, under the AI disclosure
   // line; an empty one means the comments say it all.
   function showSummary(tr, p) {
@@ -332,7 +332,7 @@ function build(root, host) {
     const merge = !ended(p) && MERGE[p.mergeState];
     if (merge) line.append(el('span', { class: `pill merge ${merge[1]}`.trim(), text: merge[0], title: merge[2] }));
     if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));
-    // Not ready for Liran: built on another PR. The agent reviews only its own commits.
+    // Not ready for the user: built on another PR. The agent reviews only its own commits.
     if (!ended(p)) for (const d of p.dependsOn ?? []) {
       const tip = d.open ? `Not ready: it carries the commits of #${d.number}, which is not merged. The agent reviews only this PR's own commits; review it yourself once #${d.number} merges and this PR is rebased.`
         : `Not ready: #${d.number} is no longer open, but this PR still carries its commits. Review it yourself once it is rebased.`;
@@ -367,8 +367,8 @@ function build(root, host) {
     };
     if (p.sessionId) acts.append(session('Open session', p.sessionId));
     if (p.earlierSessionId) acts.append(session('Earlier session', p.earlierSessionId));
-    if (p.liranChanges > 0) {
-      const label = `${p.liranChanges} of your comments changed`;
+    if (p.userChanges > 0) {
+      const label = `${p.userChanges} of your comments changed`;
       const b = action('button', `Log: ${label}`, label, { type: 'button' });
       b.addEventListener('click', () => { menu.open = false; toggleLog(p.key, tr); });
       acts.append(b);
@@ -392,7 +392,7 @@ function build(root, host) {
       acts.append(b);
     }
     if (p.publishable && !ended(p)) {
-      // The open draft goes out under Liran's account, so he confirms it, naming the PR.
+      // The open draft goes out under the user's account, so the user confirms it, naming the PR.
       const pub = action('button', 'Publish to GitHub', 'Publish to GitHub', { type: 'button' });
       pub.disabled = /^(running|slow|queued)/.test(p.status);
       pub.addEventListener('click', () => {
@@ -402,7 +402,7 @@ function build(root, host) {
       acts.append(pub);
     }
     if (p.authorBlocked) {
-      // Neither trusted nor allowed: no agent work until Liran allows the author, and then for all their PRs.
+      // Neither trusted nor allowed: no agent work until the user allows the author, and then for all their PRs.
       const allow = action('button', `Allow ${p.author}`, `Allow ${p.author} and review`, { type: 'button' });
       allow.disabled = /^(merged|closed)/.test(p.status);
       allow.addEventListener('click', () => {
@@ -411,7 +411,7 @@ function build(root, host) {
       });
       acts.append(allow);
     } else if (p.status === 'skipped') {
-      // Rule 2 skipped it: its own Claude files would load in the session. Liran may allow them as they are now.
+      // Rule 2 skipped it: its own Claude files would load in the session. The user may allow them as they are now.
       const files = p.statusDetail.replace(/^PR changes Claude settings: /, '');
       const any = action('button', 'Review anyway', 'Review anyway', { type: 'button' }); // the dialog names the files
       any.addEventListener('click', () => {
@@ -425,7 +425,7 @@ function build(root, host) {
       now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
       acts.append(now);
     }
-    // The fix loop, on his own PRs: a session of his gets the review's comments, and its hand-off starts the next review.
+    // The fix loop, on their own PRs: a session of their gets the review's comments, and its hand-off starts the next review.
     if (p.mine && !ended(p)) {
       const label = p.fixer ? 'Change fixer…' : 'Assign fixer…';
       const pickB = action('button', label, label, { type: 'button' });
@@ -590,7 +590,7 @@ function build(root, host) {
       }
       if (r?.error) {
         settingsError = String(r.error);
-        settings = { ...d, settings: given }; // what he typed stays
+        settings = { ...d, settings: given }; // what the user typed stays
         wrap.replaceChildren(...settingsPanel(settings));
         return;
       }
@@ -604,7 +604,7 @@ function build(root, host) {
 
   let timer = null;
   async function load() {
-    if (settings) return; // the open panel keeps what he typed: the list refreshes once it closes
+    if (settings) return; // the open panel keeps what the user typed: the list refreshes once it closes
     let kids;
     try {
       last = await host.rpc('GET', 'status');

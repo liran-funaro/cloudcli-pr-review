@@ -22,7 +22,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { decisionOf, draftOpen, DISCLOSURE, externalOf, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
+import { decisionOf, draftOpen, externalOf, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
 
 // Hide only the node:sqlite ExperimentalWarning.
 const emit = process.emitWarning;
@@ -42,6 +42,7 @@ export function run(cmd, args, { cwd, input } = {}) {
 
 export const ghJson = async (args) => JSON.parse(await run('gh', args));
 export const me = async () => (await run('gh', ['api', 'user', '--jq', '.login'])).trim();
+export const profileName = async () => (await run('gh', ['api', 'user', '--jq', '.name // ""'])).trim();
 export const ghToken = async () => (await run('gh', ['auth', 'token'])).trim();
 
 // A read that hit a GitHub 5xx (a timeout, a bad gateway) is tried once more after a pause, so one slow
@@ -222,7 +223,7 @@ export class PartialWriteError extends Error {
 // review, new threads, replies, edits, deletes. `done` labels are
 // `create review`, `thread <path>:<line>` (`thread <path>` on a whole file), `reply <thread>`, `edit <id>`, `delete <id>`.
 // The review body is never written: GitHub refuses to set the body of a pending review that has none, and
-// drops an API-set body on submit, so the summary stays in the plugin's record for Liran to paste.
+// drops an API-set body on submit, so the summary stays in the plugin's record for the user to paste.
 // No review is created for a plan with nothing to put in it. `send` is the GraphQL call (check.mjs passes a fake).
 export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql }) {
   const done = [];
@@ -268,7 +269,7 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql 
 // The publish: the bot marks first (each an edit of one comment's body), then the submit, always as a
 // COMMENT review with the disclosure body. A mark that lands before a failed submit is harmless: the marks
 // are idempotent and the draft stays pending. `send` is the GraphQL call (check.mjs passes a fake).
-export async function publishReview({ reviewId, marks, body, send = gql }) {
+export async function publishReview({ reviewId, marks, body, fallbackBody, send = gql }) {
   for (const m of marks) {
     await send('mutation($input:UpdatePullRequestReviewCommentInput!){updatePullRequestReviewComment(input:$input){clientMutationId}}',
       { input: { pullRequestReviewCommentId: m.id, body: m.body } });
@@ -280,7 +281,7 @@ export async function publishReview({ reviewId, marks, body, send = gql }) {
     d = await submit(body); // no body when there is no PR summary
   } catch (e) {
     if (body || !/body/i.test(e.message)) throw e;
-    d = await submit(DISCLOSURE); // should GitHub want one after all
+    d = await submit(fallbackBody); // should GitHub want one after all
   }
   return d?.submitPullRequestReview?.pullRequestReview?.id ?? reviewId;
 }
@@ -288,7 +289,7 @@ export async function publishReview({ reviewId, marks, body, send = gql }) {
 // The repo's labels, `[{name, description}]`, for the agent to choose from.
 export const repoLabels = async (repo) => (await rest(`repos/${repo}/labels?per_page=100`)).map((l) => ({ name: l.name, description: l.description ?? '' }));
 
-// Adds the priority label unless the PR has one (Liran's or anyone's choice stands), creating it in the repo
+// Adds the priority label unless the PR has one (the user's or anyone's choice stands), creating it in the repo
 // when it is missing, and each of `labels` the PR lacks. It never removes a label. Returns `{ added, kept }`:
 // the names added, and the priority label the PR already had (or null). `gh` runs a gh command (check.mjs passes a fake).
 export async function labelPR(repo, number, priority, labels = [], gh = (args) => run('gh', args)) {
@@ -327,7 +328,7 @@ export async function fetchHead(clone, repo, number, baseRef) {
 export const orgRepos = async (org) =>
   (await rest(`orgs/${org}/repos?per_page=100`)).filter((r) => !r.archived).map((r) => ({ repo: r.full_name, branch: r.default_branch }));
 
-// A plugin-owned copy of `repo` at `branch`'s tip, never one of Liran's checkouts. Shallow, and put back
+// A plugin-owned copy of `repo` at `branch`'s tip, never one of the user's checkouts. Shallow, and put back
 // exactly on every refresh, so whatever a run changed in it is gone by the next.
 export async function refCopy(dir, repo, branch) {
   fs.mkdirSync(dir, { recursive: true });
@@ -340,7 +341,7 @@ export async function refCopy(dir, repo, branch) {
 
 const worktreeOf = (clone, number) => `${clone}.pr-review.${number}`; // matchSession accepts project paths of the form clone + '.'
 
-// Never touch a directory that is not this clone's worktree (Liran has hand-made `<clone>.pr-N` ones).
+// Never touch a directory that is not this clone's worktree (the user has hand-made `<clone>.pr-N` ones).
 // A listed worktree whose directory was deleted (prunable) has no realpath; skip it, don't fail.
 async function assertWorktreeOf(clone, wt) {
   const listed = (await git(clone, ['worktree', 'list', '--porcelain'])).split('\n\n').flatMap((b) => {
@@ -422,7 +423,7 @@ export async function skillTrees(worktree, rev) {
 }
 
 // Each of `trees` (from skillTrees) replaces the PR's own copy in `worktree`, in the index too, so the
-// session loads the skills Liran chose rather than the PR's. A `.claude` or `.claude/skills` that is a
+// session loads the skills the user chose rather than the PR's. A `.claude` or `.claude/skills` that is a
 // symlink is refused: the writes would land outside the worktree. A `.claude/skills` symlink the PR's commit
 // tracks (older branches link it to `.bob/skills`) is fine: git swaps the link itself, and restoreSkills puts it back.
 export async function overlaySkills(worktree, rev, trees) {
