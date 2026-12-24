@@ -407,7 +407,7 @@ function build(root, host) {
       const allow = action('button', `Allow ${p.author}`, `Allow ${p.author} and review`, { type: 'button' });
       allow.disabled = /^(merged|closed)/.test(p.status);
       allow.addEventListener('click', () => {
-        if (!confirm(`${p.author} is ${p.association} in ${p.repo}, so their PRs start no review.\n\nAllow them? This PR and their other PRs are reviewed from now on, read-only and held for your Publish. Settings > Lists has the allowed authors.`)) return;
+        if (!confirm(`${p.author} is ${p.association} in ${p.repo}, so their PRs start no review.\n\nAllow them? This PR and their other PRs are reviewed from now on, read-only, and published as any review is. Settings > Lists has the allowed authors.`)) return;
         act(allow, `Allow ${p.author}`, 'allow the author', () => host.rpc('POST', 'run', { key: p.key }));
       });
       acts.append(allow);

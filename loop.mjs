@@ -1,4 +1,4 @@
-// The fix loop's local draft (docs/superpowers/specs/2026-12-23-pr-review-loop-external-comments-design.md).
+// The fix loop's local draft (docs/specs/2026-12-23-pr-review-loop-external-comments-design.md).
 // While a fixer is assigned to the user's own PR, the reviewer's comments live here, not in their GitHub draft;
 // the draft is written only when the loop rests, and taken back when the next loop starts. Pure.
 import { withMark } from './logic.mjs';

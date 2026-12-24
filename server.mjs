@@ -1,5 +1,5 @@
 // The PR review plugin's backend: polls the watched repos, runs one review at a time, serves /status, /log, /poll, /run, /apply,
-// /publish, /settings and the fix loop's /sessions, /fixer and /fix-continue, and sweeps the fix loop's hand-off inbox.
+// /publish, /settings, /setup, /badge and the fix loop's /sessions, /fixer and /fix-continue, and sweeps the fix loop's hand-off inbox.
 //
 //   node server.mjs                        the CloudCLI plugin server (prints {"ready":true,"port":N})
 //   node server.mjs --once Owner/repo#N    review that PR now (ignores the hourly limit, not safety rule 2)
@@ -43,7 +43,7 @@ export const settingsLocal = (mode, dirs = []) =>
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
-const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for the user: the sections the prompt names) covers the whole review as it now stands. Its `body` (the review body for the author) covers only what is new since the last published review, `""` when there is nothing new for the author. Include both every time, and `agentApproved`, judged again at this head, and `audit`, a verdict on each of the user\'s pending comments. Never write the 🤖 mark yourself: the plugin adds it when it publishes. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
+const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for the user: the sections the prompt names) covers the whole review as it now stands. Its `body` (the review body for the author) covers only what is new since the last published review, `""` when there is nothing new for the author. Include both every time, and `agentApproved`, judged again at this head, and `audit`, a verdict on each of the user\'s pending comments. Never write the 🤖 mark yourself: the plugin adds it when it publishes. Keep the prompt\'s comment format. If the review skills it names are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();

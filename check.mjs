@@ -1,7 +1,7 @@
 // Checks the pure decisions of the PR review plugin.
 //
-//   node pr-review/plugin/check.mjs          offline
-//   node pr-review/plugin/check.mjs --live   also read-only calls against GitHub, git and the session database
+//   node check.mjs          offline
+//   node check.mjs --live   also read-only calls against GitHub, git and the session database
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -971,7 +971,7 @@ const tests = [
   }],
 ];
 
-// node pr-review/plugin/check.mjs --dom <jsdom package dir>: only the render test of the tab.
+// node check.mjs --dom <jsdom package dir>: only the render test of the tab.
 const domAt = process.argv.indexOf('--dom');
 if (domAt >= 0) {
   const dir = process.argv[domAt + 1];
@@ -4373,11 +4373,15 @@ if (failures) {
 // Read-only: nothing here calls applyPlan or any other write.
 if (process.argv.includes('--live')) {
   const io = await import('./io.mjs');
-  const repo = 'Acme/app';
+  // The repo to read: PR_REVIEW_LIVE_REPO, else the first one the config watches (only its repo names are read).
+  const cfgRepos = Object.keys(io.readJson(path.join(os.homedir(), '.config', 'cloudcli', 'pr-review.json'), null)?.repos ?? {});
+  const repo = process.env.PR_REVIEW_LIVE_REPO ?? cfgRepos[0];
+  if (!repo) throw new Error('--live needs a repo: set PR_REVIEW_LIVE_REPO=owner/repo, or configure one');
+  const me = await io.me();
   const live = [
-    ['live: me', async () => assert.equal(await io.me(), 'pat')],
+    ['live: me', async () => assert.match(me, /^[\w-]+$/)],
     ['live: PRs, drafts, threads, diff anchors', async () => {
-      const prs = await io.listOpenPRs(repo, 'pat');
+      const prs = await io.listOpenPRs(repo, me);
       assert.ok(prs.length > 0);
       for (const p of prs) {
         assert.match(p.headSha, /^[0-9a-f]{40}$/);
@@ -4385,7 +4389,7 @@ if (process.argv.includes('--live')) {
         assert.ok(typeof p.body === 'string' && Array.isArray(p.labels));
       }
       const first = prs[0];
-      const d = await io.pendingReview(repo, first.number, 'pat');
+      const d = await io.pendingReview(repo, first.number, me);
       if (d) {
         assert.equal(typeof d.id, 'string');
         assert.equal(typeof d.body, 'string');
@@ -4395,7 +4399,7 @@ if (process.argv.includes('--live')) {
       assert.ok((await io.threadIds(repo, first.number)) instanceof Set);
       assert.match(await io.discussion(repo, first.number, 0), /^# Discussion/);
       assert.ok((await io.listEvents(repo, first.number)).every((e) => e.author && typeof e.authorType === 'string' && Number.isFinite(e.at)));
-      await io.latestSubmittedReviewSha(repo, first.number, 'pat');
+      await io.latestSubmittedReviewSha(repo, first.number, me);
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-check-'));
       try {
         const clone = path.join(tmp, 'clone');
@@ -4414,8 +4418,8 @@ if (process.argv.includes('--live')) {
       }
     }],
     ['live: reviewDecision, myPending and mySubmittedAt for open PRs (read-only GraphQL)', async () => {
-      const d = await io.reviewDecisions(repo, 'pat');
-      const prs = await io.listOpenPRs(repo, 'pat');
+      const d = await io.reviewDecisions(repo, me);
+      const prs = await io.listOpenPRs(repo, me);
       assert.ok(prs.length > 0 && prs.every((p) => d.has(p.number)), 'every open PR has a reviewDecision entry');
       for (const v of d.values()) {
         assert.ok([null, 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(v.decision), String(v.decision));
@@ -4429,7 +4433,7 @@ if (process.argv.includes('--live')) {
         'and as myPending and mySubmittedAt');
       // The pending-review lookup agrees with the draft the plugin reads.
       const first = prs[0];
-      assert.equal(first.myPending, !!(await io.pendingReview(repo, first.number, 'pat')), 'myPending matches pendingReview');
+      assert.equal(first.myPending, !!(await io.pendingReview(repo, first.number, me)), 'myPending matches pendingReview');
       console.log(`  ${prs.filter((p) => p.myPending).length} with a pending review, ${prs.filter((p) => p.mySubmittedAt).length} with a submitted one, of ${prs.length}`);
     }],
     ['live: the publish mutations take the inputs publishReview sends (schema introspection, read-only)', async () => {

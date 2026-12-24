@@ -1,4 +1,4 @@
-// The fix loop's rules, for the user's own PRs (docs/superpowers/specs/2026-12-23-pr-review-fix-loop-design.md).
+// The fix loop's rules, for the user's own PRs (docs/specs/2026-12-23-pr-review-fix-loop-design.md).
 // A session the user assigns (the fixer) gets the open pending comments, fixes the simple ones and hands off with
 // handoff.mjs; the hand-off starts the next review. Pure: shared by server.mjs and handoff.mjs.
 
