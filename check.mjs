@@ -1686,7 +1686,8 @@ for (const [name, fn] of tests) {
       deleteRefs: async (c, num) => { log('deleteRefs', num); log('order', 'refs'); },
       ...over,
     };
-    const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [] }, paths };
+    const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [],
+      skills: { default: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'] } }, paths };
     const wt = `${clone}.pr-review.1`;
     return {
       tmp, clone, paths, io, deps, calls, wt, ctx: path.join(wt, '.pr-review', 'context'), record: path.join(tmp, 'prs', 'O__r', '1'),
@@ -1739,6 +1740,29 @@ for (const [name, fn] of tests) {
       s = w.state();
       assert.equal(s.repos[REPO].importedAt, T);
       assert.deepEqual([s.prs[`${REPO}#5`].importable, s.prs[`${REPO}#5`].mode], [false, 'default']);
+    }],
+    ["skills: a repo's own list goes in the prompt, with known roles", async () => {
+      const w = world();
+      w.deps.config.skills = { default: [], [REPO]: ['pr-review', 'house-style'] };
+      await S.runOne(K, w.deps);
+      const m = w.calls.runAgent[0].message;
+      assert.match(m, /- \*\*`pr-review`\*\*[^\n]*review method/);
+      assert.match(m, /- \*\*`house-style`\*\*: invoke it and apply what it says to this PR/);
+      assert.doesNotMatch(m, /`development`|`tests`|ponytail/);
+    }],
+    ['skills: none means general judgment and no skill check', async () => {
+      const w = world();
+      w.deps.config.skills = { default: [] };
+      await S.runOne(K, w.deps);
+      const m = w.calls.runAgent[0].message;
+      assert.match(m, /No review skills are configured for this repo: review on general judgment/);
+      assert.doesNotMatch(m, /`pr-review`|`development`|`tests`|ponytail|Skill tool/);
+      assert.equal(w.calls.runAgent.length, 1, 'no turn asks for skills');
+    }],
+    ['skills: an old requiredSkills config keeps its skills', () => {
+      assert.deepEqual(S.skillsFor(S.normalizeConfig({ requiredSkills: ['tests'] }), 'X/y'), ['tests']);
+      assert.deepEqual(S.skillsFor(S.normalizeConfig({ skills: { default: ['a'], 'X/y': ['b'] } }), 'X/y'), ['b']);
+      assert.deepEqual(S.skillsFor(S.normalizeConfig({}), 'X/y'), []);
     }],
     ['compat: an entry written before the rename shows its counts', async () => {
       const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastRunLiranChanges: 2 }) });
@@ -2004,7 +2028,7 @@ for (const [name, fn] of tests) {
     ['run: a session briefed with an older prompt gets the new one in full, then the short update', async () => {
       const w = world({ entries: entry({ lastRunAt: T - 120 * min, sessionId: 's-old', briefed: true, promptId: 'old' }),
         replies: [block({ body: 'x', comments: [] })] });
-      w.deps.config.requiredSkills = [];
+      w.deps.config.skills = { default: [] };
       await S.runOne(K, w.deps);
       assert.match(w.calls.runAgent[0].message, /^The review instructions changed\. These replace the ones you were given before:\n\nYou are reviewing pull request O\/r#1/);
       assert.equal(w.pr1().promptId, PROMPT_ID, 'the session is now briefed with this prompt');
@@ -2029,7 +2053,7 @@ for (const [name, fn] of tests) {
         ensureWorktree: async (c, num) => { const p = `${c}.pr-review.${num}`; fs.mkdirSync(p, { recursive: true }); return { path: p, moved: true, dirty }; },
         changedFiles: async () => files,
         fileStates: async (wt, paths) => Object.fromEntries(paths.map((p) => [p, `100644 ${blob[p]}`])) } });
-      w.deps.config.requiredSkills = [];
+      w.deps.config.skills = { default: [] };
       const again = async () => { Object.assign(w.deps.state.prs[K], { needsRun: true, manual: true }); await S.runOne(K, w.deps); };
       await S.runOne(K, w.deps);
       assert.deepEqual([w.pr1().status, w.pr1().claudeHeld], ['skipped', { '.claude/skills/pr-review/SKILL.md': '100644 v1' }], 'the skip records the files as they are');
@@ -2183,7 +2207,7 @@ for (const [name, fn] of tests) {
         }],
         ['run: requiredSkills [] turns the check off, a repo skill the worktree lacks is not required, and no transcript skips it', async () => {
           const off = mk([[]], { transcript: false });
-          off.deps.config.requiredSkills = [];
+          off.deps.config.skills = { default: [] };
           await S.runOne(K, off.deps);
           assert.deepEqual([off.calls.runAgent.length, off.pr1().statusDetail], [1, '']);
           const lacks = mk([[skill('pr-review', 'ponytail:ponytail-review')]], { have: ['pr-review'] });
@@ -3128,7 +3152,7 @@ for (const [name, fn] of tests) {
       const t = { id: 'T1', path: 'a.go', line: 2, isResolved: false, isOutdated: false, comments: { nodes: [{ id: 'x1', author: { login: 'pat' }, body: 'Minor: rename it' }] } };
       const w = world({ replies: [block({ body: 'x', comments: [], agentApproved: true }), block({ body: 'x', comments: [], agentApproved: false })],
         io: { reviewThreads: async () => [t] } });
-      w.deps.config.requiredSkills = [];
+      w.deps.config.skills = { default: [] };
       await S.runOne(K, w.deps);
       assert.match(w.calls.runAgent[1].message, /still open with no answer from the author \(thread T1 at a\.go:2\)/);
       assert.deepEqual([w.pr1().status, w.pr1().agentApproved], ['reviewed', false]);
@@ -3141,7 +3165,7 @@ for (const [name, fn] of tests) {
       };
       const w = world({ entries: entry({ myPending: true, status: 'reviewed', lastReviewedSha: 'h0' }), replies: [block({ body: '', comments: [] })],
         io: { pendingReview: async () => (live.comments.length ? structuredClone(live) : null), applyPlan: (a) => realIo.applyPlan({ ...a, send }) } });
-      w.deps.config.requiredSkills = [];
+      w.deps.config.skills = { default: [] };
       fs.mkdirSync(w.record, { recursive: true });
       fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify(live)); // n1 is the agent's
       await S.runOne(K, w.deps);
@@ -3548,7 +3572,7 @@ for (const [name, fn] of tests) {
           assert.equal(w.calls.applyPlan.length, 1);
           // A run later on the same head does not reapply the saved answer (its threads would be duplicated): it asks.
           Object.assign(w.deps.state.prs[K], { needsRun: true });
-          w.deps.config.requiredSkills = []; // the skill check is its own test
+          w.deps.config.skills = { default: [] }; // the skill check is its own test
           await S.runOne(K, w.deps);
           assert.deepEqual([w.calls.runAgent.length, w.calls.applyPlan.length], [1, 2]);
         }],
@@ -3650,7 +3674,7 @@ for (const [name, fn] of tests) {
           const w = world({ prs: { [REPO]: [mkPr(1), mkPr(2)] }, replies: [block({ body: 'r', comments: [] }), rank({ priority: 'P3', priorityWhy: 'nits only' })],
             entries: { ...entry(), [`${REPO}#2`]: { key: `${REPO}#2`, repo: REPO, number: 2, status: 'reviewed', needsRun: false, lastReviewedSha: 'h2', lastEventAt: 0, sessionId: 's2', sessionFolder: '/x/s2' } },
             io: { sessionRows: async () => [{ session_id: 's2', project_path: '/x/s2', created_at: '2026-12-06 01:00:00' }] } });
-          w.deps.config.requiredSkills = [];
+          w.deps.config.skills = { default: [] };
           fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
           await poll(w);
           assert.deepEqual(w.calls.runAgent.map((a) => a.message.slice(0, 33)), ['You are reviewing pull request O/', 'A short question about PR O/r#2, '], 'the review, then the rank turn');
@@ -3714,7 +3738,7 @@ for (const [name, fn] of tests) {
         const w = world({ replies, entries, prs: { [REPO]: [mkPr(1, { association, ...(author ? { author } : {}) })] }, io: {
           diff: async () => patch, pendingReview: async () => structuredClone(g.live),
           applyPlan: (a) => realIo.applyPlan({ ...a, send }), publishReview: (a) => realIo.publishReview({ ...a, send }) } });
-        w.deps.config.requiredSkills = [];
+        w.deps.config.skills = { default: [] };
         fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
         fs.mkdirSync(w.record, { recursive: true });
         fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'mine, first')] }));

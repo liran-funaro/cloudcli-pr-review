@@ -25,7 +25,7 @@ const BUSY = ['running', 'slow'];
 const DEFAULTS = {
   repos: {}, apiKey: '', name: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: [], ignoreAuthors: ['coveralls'], promptFile: null,
-  secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, requiredSkills: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'],
+  secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, skills: { default: [] },
   autoPublish: true, skipLabels: ['go'], // `go` ("Pull requests that update go code") fits every PR of a Go repo
   skillsFrom: {}, // per repo: where the review skills come from, 'base' (the default) or an open PR's number
 };
@@ -92,11 +92,29 @@ export function takeLock(file) {
 }
 const lockOf = (deps) => path.join(path.dirname(pathsOf(deps).state), 'run.lock');
 
+// The line the prompt gives a skill it knows; any other gets the generic one.
+const SKILL_ROLES = {
+  "pr-review": " (the repo's own): its review method, guidelines, checklists, and its comment format (below). Its workflow ends by posting to GitHub: **skip that part**. Stop before its \"present the review\" and posting steps (`gh pr review`, `gh api … /reviews`, `event=COMMENT`). Here, presenting the review means the output block at the end of your reply, and the plugin writes it as a pending draft. `gh` is denied in this worktree anyway, and the context it would fetch is already in `{{CONTEXT}}`. Write the local review document it asks for to `{{CONTEXT}}/PR_{{PR}}_REVIEW.md`, and nowhere else. In a read-only run, Write is denied: skip that file and keep the analysis in your reply.",
+  "development": " (the repo's own): how this repo builds and how its code is meant to be written. Judge the PR against it.",
+  "tests": " (the repo's own): how this repo tests. Use it to judge the PR's tests and what is missing. When this run may build and run tests, also use it to run the tests that bear on the change.",
+  "ponytail:ponytail-review": ": an over-engineering pass over the diff (what to delete, what the standard library or existing code already does). Keep the findings that matter, each as a comment: on its line, or a file-level comment at the top of the most relevant file.",
+};
+export const skillsFor = (cfg, repo) => cfg.skills?.[repo] ?? cfg.skills?.default ?? [];
+// The prompt's "Skills to use" section for this repo's list: each skill named with its role, or, with none,
+// general judgment (and the plugin checks no skill calls).
+const skillsSection = (list) => (list.length ? ['## Skills to use', '',
+  `At the start of the review, before you read the diff, invoke ${list.length === 1 ? 'this skill' : `all ${list.length} of these skills`} with the Skill tool. On an update, invoke ${list.length === 1 ? 'it' : 'them'} again if no longer in your context (after a compaction, for example). The plugin checks your session's transcript for these calls, and asks again if one is missing.`, '',
+  ...list.map((k) => `- **\`${k}\`**${SKILL_ROLES[k] ?? ': invoke it and apply what it says to this PR.'}`), '',
+  "When this run is read-only, use these skills for what they say about reading and judging code, and skip every step that builds, runs or writes anything."].join('\n')
+  : '## Skills to use\n\nNo review skills are configured for this repo: review on general judgment, in the format below.');
+
 export function normalizeConfig(raw) {
   const c = { ...DEFAULTS, ...raw };
   c.repos = Object.fromEntries(Object.entries(c.repos ?? {}).map(([r, p]) => [r, tilde(p)]));
   c.promptFile = tilde(c.promptFile);
   c.secretFiles = (c.secretFiles ?? []).map(tilde);
+  c.skills = { default: [], ...(raw.skills ?? (raw.requiredSkills ? { default: raw.requiredSkills } : {})) };
+  c.requiredSkills = c.skills.default; // ponytail: the Settings panel's field until it edits `skills`
   return c;
 }
 
@@ -392,7 +410,8 @@ async function review(e, cfg, deps, run) {
     if (fresh) {
       const why = reasons.filter((r) => r !== 'new').map((r) => REASONS[r] ?? r).join(' and ') || 'a manual re-run';
       const name = await userName(deps);
-      const fill = (s) => fillIn(s, { PR: e.number, REPO: e.repo, CONTEXT: c.ctx, WORKTREE: c.wt.path, REASONS: why, ME: me, NAME: name });
+      const vars = { PR: e.number, REPO: e.repo, CONTEXT: c.ctx, WORKTREE: c.wt.path, REASONS: why, ME: me, NAME: name };
+      const fill = (s) => fillIn(s, { ...vars, SKILLS: fillIn(skillsSection(skillsFor(cfg, e.repo)), vars) }); // a role line has placeholders too
       const firstPrompt = fill(template);
       // A session briefed with an older prompt is given the new one in full: the short UPDATE assumes it.
       const promptId = createHash('sha256').update(template).digest('hex').slice(0, 12);
@@ -453,7 +472,7 @@ async function review(e, cfg, deps, run) {
 // The required skills the session has not invoked since its last compaction, or null without a transcript.
 // A repo skill counts only where the session's folder has it; a plugin skill (`plugin:name`) always does.
 async function missingSkills(e, cfg, deps) {
-  const required = cfg.requiredSkills.filter((s) => s.includes(':') || fs.existsSync(path.join(e.sessionFolder, '.claude', 'skills', s, 'SKILL.md')));
+  const required = skillsFor(cfg, e.repo).filter((s) => s.includes(':') || fs.existsSync(path.join(e.sessionFolder, '.claude', 'skills', s, 'SKILL.md')));
   if (!required.length) return [];
   const rows = await deps.io.sessionRows().catch(() => []);
   const row = e.sessionId && L.runSession(rows, { sessionId: e.sessionId });
@@ -581,7 +600,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   fs.mkdirSync(ctx, { recursive: true });
   const notes = [];
   // A repo without them (one of design documents, with no .claude/ at all): the agent is told so, not sent after skills that are not there.
-  const absent = cfg.requiredSkills.filter((s) => !s.includes(':') && !fs.existsSync(path.join(wt.path, '.claude', 'skills', s, 'SKILL.md')));
+  const absent = skillsFor(cfg, e.repo).filter((s) => !s.includes(':') && !fs.existsSync(path.join(wt.path, '.claude', 'skills', s, 'SKILL.md')));
   if (absent.length) notes.push(`This repo has no ${absent.map((s) => `\`${s}\``).join(', ')} skill${absent.length > 1 ? 's' : ''}: skip ${absent.length > 1 ? 'them' : 'it'} (the plugin does not ask for ${absent.length > 1 ? 'them' : 'it'}), and review against what the repo itself sets out (its README and contributing guide, and its templates). Keep the comment format the prompt describes. If the PR is a design document (an RFC or a proposal), review it as one: whether the problem and its scope are clear, whether the design solves it, what it leaves out or gets wrong against the code it describes, and what is unclear or contradictory; a comment goes on the line it is about.`);
   const handoffFile = path.join(ctx, 'handoff.md');
   if (e.fixHandoffs?.length) {
