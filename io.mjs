@@ -325,6 +325,12 @@ export async function fetchHead(clone, repo, number, baseRef) {
 }
 
 // The org's other repos, for a review that needs to read them. An owner that is a user, not an org, has none here.
+// The GitHub repo a clone's origin points at, `owner/repo`, from its https or ssh URL; null when it has none.
+export async function remoteRepo(dir) {
+  const url = (await run('git', ['-C', dir, 'remote', 'get-url', 'origin']).catch(() => '')).trim();
+  const m = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(url);
+  return m ? m[1] : null;
+}
 export const defaultBranch = async (repo) => (await run('gh', ['api', `repos/${repo}`, '--jq', '.default_branch'])).trim();
 
 // A plugin-owned copy of `repo` at `branch`'s tip, never one of the user's checkouts. Shallow, and put back

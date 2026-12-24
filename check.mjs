@@ -1036,9 +1036,10 @@ if (domAt >= 0) {
     if (p.startsWith('sessions?')) return { sessions: [{ sessionId: 's-fix', name: 'PR 50 work', folder: '/w/committer', updatedAt: '2026-12-06 01:00:00' }] };
     return p === 'status' ? status : p === 'settings' ? settingsData : { text: 'log line <b>1</b>' };
   } };
-  const settingsData = { file: '/h/.config/cloudcli/pr-review.json', apiKeySet: true, repos: { 'Acme/app': '/w/committer', 'Acme/lib': '/w/common' },
-    settings: { autoPublish: true, pollMinutes: 10, perPrMinMinutes: 60, trustedAssociations: ['OWNER', 'MEMBER'], allowAuthors: ['syn'], ignoreAuthors: ['coveralls'],
-      skipLabels: ['go'], requiredSkills: ['pr-review', 'tests'], skillsFrom: { 'Acme/app': 997 } } };
+  const settingsData = { file: '/h/.config/cloudcli/pr-review.json', apiKeySet: true, repos: { 'Acme/app': '/w/app', 'Acme/lib': '/w/lib' },
+    settings: { autoPublish: true, pollMinutes: 10, perPrMinMinutes: 60, pruneDays: 7, trustedAssociations: ['OWNER', 'MEMBER'], allowAuthors: ['syn'], ignoreAuthors: ['coveralls'],
+      skipLabels: ['go'], secretFiles: [], name: 'Pat', cloudcliUrl: 'http://127.0.0.1:3001', model: 'opus',
+      skills: { default: ['pr-review', 'tests'], 'Acme/app': ['tests'] }, context: { 'Acme/app': ['Acme/lib', 'Other/docs@v2'] }, skillsFrom: { 'Acme/app': 997 } } };
   const c = document.getElementById('c');
   await tab.mount(c, host);
   const shadow = c.firstChild.shadowRoot;
@@ -1424,40 +1425,57 @@ if (domAt >= 0) {
   assert.ok(form && !shadow.querySelector('section'), 'the panel in place of the list');
   const radio = (repo, v) => form.querySelector(`input[name="skills-${repo}"][value="${v}"]`);
   const prNum = (repo) => form.querySelector(`input[aria-label="${repo}: PR number"]`);
+  const by = (f, label) => f.querySelector(`input[aria-label="${label}"]`);
   assert.deepEqual([radio('Acme/app', 'pr').checked, prNum('Acme/app').value, radio('Acme/lib', 'base').checked, prNum('Acme/lib').value],
     [true, '997', true, ''], 'each repo\'s skills source');
   const boxes = [...form.querySelectorAll('input[type="checkbox"]')];
   const checkbox = (t) => boxes.find((b) => b.parentElement.textContent.trim() === t);
   assert.deepEqual([checkbox('publish a review when it ends').checked, checkbox('OWNER').checked, checkbox('COLLABORATOR').checked], [true, true, false]);
-  const texts = [...form.querySelectorAll('input[type="text"]')].map((i) => i.value);
-  assert.deepEqual(texts, ['syn', 'coveralls', 'go', 'pr-review, tests']);
-  assert.match(form.textContent, /Acme\/app → \/w\/committer.*API key: set\..*These are changed in \/h\/\.config\/cloudcli\/pr-review\.json/s, 'the repos and the key are shown, not edited');
+  assert.deepEqual(['Your name', 'CloudCLI address', 'Model', 'Prune days', 'Allowed authors', 'Ignored authors', 'Skipped labels', 'Default skills', 'Secret files',
+    'Acme/app: repo', 'Acme/app: clone folder', 'Acme/app: skills', 'Acme/app: context repos', 'Acme/lib: clone folder'].map((l) => by(form, l)?.value),
+  ['Pat', 'http://127.0.0.1:3001', 'opus', '7', 'syn', 'coveralls', 'go', 'pr-review, tests', '', 'Acme/app', '/w/app', 'tests', 'Acme/lib, Other/docs@v2', '/w/lib']);
+  const key = by(form, 'API key');
+  assert.deepEqual([key.type, key.value], ['password', ''], 'the key is never shown');
+  assert.match(form.textContent, /API key: set/);
   radio('Acme/app', 'base').checked = true;
   prNum('Acme/lib').value = '12';
   prNum('Acme/lib').dispatchEvent(new dom.window.Event('input'));
   checkbox('COLLABORATOR').checked = true;
-  form.querySelectorAll('input[type="text"]')[0].value = 'syn, eve';
-  form.querySelectorAll('input[type="text"]')[3].value = 'pr-review  development,tests';
-  form.querySelectorAll('input[type="number"]')[2].value = '5'; // the two PR numbers come first
+  by(form, 'Allowed authors').value = 'syn, eve';
+  by(form, 'Default skills').value = 'pr-review  development,tests';
+  by(form, 'Your name').value = 'Pat Lee';
+  by(form, 'Acme/lib: skills').value = 'house';
+  [...form.querySelectorAll('button')].find((b) => b.textContent === 'Add repo').click();
+  by(form, 'new repo: repo').value = 'Acme/new';
+  by(form, 'new repo: clone folder').value = '/w/new';
+  by(form, 'Poll minutes').value = '5';
   const statusCalls = calls.length;
   await refreshNow();
   assert.deepEqual([shadow.querySelector('form.settings'), calls.length], [form, statusCalls], 'a refresh tick neither fetches nor redraws over the open panel');
   post = async (p) => (p === 'settings' ? { error: 'pollMinutes must be a whole number of minutes, 1 or more <b>' } : status);
   form.querySelector('button[type="submit"]').click();
   await tick();
-  assert.deepEqual(posts.at(-1), ['settings', { settings: { skillsFrom: { 'Acme/app': 'base', 'Acme/lib': 12 }, autoPublish: true, pollMinutes: 5, perPrMinMinutes: 60,
-    trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: ['syn', 'eve'], ignoreAuthors: ['coveralls'], skipLabels: ['go'], requiredSkills: ['pr-review', 'development', 'tests'] } }], 'every setting, as he set it');
+  assert.deepEqual(posts.at(-1), ['settings', { settings: { skillsFrom: { 'Acme/app': 'base', 'Acme/lib': 12 }, autoPublish: true, pollMinutes: 5, perPrMinMinutes: 60, pruneDays: 7,
+    trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: ['syn', 'eve'], ignoreAuthors: ['coveralls'], skipLabels: ['go'], secretFiles: [],
+    name: 'Pat Lee', cloudcliUrl: 'http://127.0.0.1:3001', model: 'opus',
+    repos: { 'Acme/app': '/w/app', 'Acme/lib': '/w/lib', 'Acme/new': '/w/new' },
+    skills: { default: ['pr-review', 'development', 'tests'], 'Acme/app': ['tests'], 'Acme/lib': ['house'] },
+    context: { 'Acme/app': ['Acme/lib', 'Other/docs@v2'] } } }], 'every setting, as typed, and no key when its field is empty');
   const again = shadow.querySelector('form.settings');
   assert.equal(again.querySelector('p.err').textContent, 'pollMinutes must be a whole number of minutes, 1 or more <b>', 'a refusal shows in the panel, as text');
-  assert.deepEqual([again.querySelectorAll('input[type="number"]')[2].value, again.querySelector('input[name="skills-Acme/lib"][value="pr"]').checked], ['5', true], 'and what he typed stays');
+  assert.deepEqual([by(again, 'Poll minutes').value, again.querySelector('input[name="skills-Acme/lib"][value="pr"]').checked, by(again, 'Acme/new: clone folder')?.value],
+    ['5', true, '/w/new'], 'and what was typed stays');
+  by(again, 'API key').value = 'k-typed';
+  [...again.querySelectorAll('button')].filter((b) => b.textContent === 'Remove')[2].click(); // Acme/new
   post = async (p) => (p === 'settings' ? settingsData : status);
   again.querySelector('button[type="submit"]').click();
   await tick();
+  assert.deepEqual([posts.at(-1)[1].settings.apiKey, Object.keys(posts.at(-1)[1].settings.repos)], ['k-typed', ['Acme/app', 'Acme/lib']], 'a typed key goes in; a removed row is gone');
   assert.ok(!shadow.querySelector('form.settings') && shadow.querySelector('section'), 'saved: the list is back');
   assert.ok([...shadow.querySelectorAll('p.meta')].some((x) => x.textContent === 'Settings saved.'));
   gear().click();
   await tick();
-  shadow.querySelector('form.settings button[type="button"]').click();
+  [...shadow.querySelectorAll('form.settings button')].find((b) => b.textContent === 'Cancel').click();
   await tick();
   assert.ok(!shadow.querySelector('form.settings') && shadow.querySelector('section'), 'Cancel closes it');
   post = async () => status;
@@ -1496,6 +1514,12 @@ for (const [name, fn] of tests) {
     const c = path.join(tmp, 'c');
     await io.run('git', ['init', '-q', c]);
     const g = (...a) => io.run('git', ['-C', c, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a]);
+    assert.equal(await io.remoteRepo(c), null, 'remoteRepo: no origin');
+    await g('remote', 'add', 'origin', 'git@github.com:A/b.git');
+    assert.equal(await io.remoteRepo(c), 'A/b', 'remoteRepo: ssh');
+    await g('remote', 'set-url', 'origin', 'https://github.com/A/b-c.d');
+    assert.equal(await io.remoteRepo(c), 'A/b-c.d', 'remoteRepo: https');
+    await g('remote', 'remove', 'origin');
     fs.writeFileSync(path.join(c, 'f'), '1');
     await g('add', 'f');
     await g('commit', '-qm', 'a');
@@ -1656,6 +1680,7 @@ for (const [name, fn] of tests) {
       readJson: realIo.readJson, readText: realIo.readText,
       writeJsonAtomic: (p, o, mode) => { log('writeJsonAtomic', p); realIo.writeJsonAtomic(p, o, mode); },
       me: async () => 'pat',
+      remoteRepo: async () => REPO,
       profileName: async () => NAME,
       ghToken: async () => 'gho_faketoken_123456',
       listOpenPRs: async (repo) => { const v = prs[repo]; if (v instanceof Error) throw v; return v ?? []; },
@@ -1691,7 +1716,7 @@ for (const [name, fn] of tests) {
       deleteRefs: async (c, num) => { log('deleteRefs', num); log('order', 'refs'); },
       ...over,
     };
-    const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [],
+    const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [], skipLabels: ['go'],
       skills: { default: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'] } }, paths };
     const wt = `${clone}.pr-review.1`;
     return {
@@ -3311,23 +3336,61 @@ for (const [name, fn] of tests) {
       const got = await S.handle(w.deps, 'GET', '/settings');
       assert.ok(!JSON.stringify(got).includes('cloudcli-key-123456'), 'the key never reaches the tab');
       assert.deepEqual([got.apiKeySet, got.repos, got.file, got.settings.pollMinutes, got.settings.skillsFrom, Object.keys(got.settings).sort()],
-        [true, { [REPO]: w.clone }, w.paths.config, 10, {}, ['allowAuthors', 'autoPublish', 'ignoreAuthors', 'perPrMinMinutes', 'pollMinutes', 'requiredSkills', 'skillsFrom', 'skipLabels', 'trustedAssociations']], 'defaults filled in');
+        [true, { [REPO]: w.clone }, w.paths.config, 10, {}, ['allowAuthors', 'autoPublish', 'cloudcliUrl', 'context', 'ignoreAuthors', 'model', 'name', 'perPrMinMinutes', 'pollMinutes', 'pruneDays', 'secretFiles', 'skills', 'skillsFrom', 'skipLabels', 'trustedAssociations']], 'defaults filled in');
       const save = (settings) => S.handle(w.deps, 'POST', '/settings', { settings });
       const file = () => JSON.parse(fs.readFileSync(w.paths.config, 'utf8'));
       for (const [bad, why] of [[{ pollMinutes: 0 }, /pollMinutes must be a whole number of minutes, 1 or more/], [{ perPrMinMinutes: 1.5 }, /perPrMinMinutes must be/],
         [{ autoPublish: 'yes' }, /autoPublish must be true or false/], [{ trustedAssociations: ['OWNER', 'ADMIN'] }, /trustedAssociations must be among OWNER, MEMBER/],
         [{ skipLabels: ['go', ''] }, /skipLabels must be a list of names/], [{ ignoreAuthors: 'bob' }, /ignoreAuthors must be a list of names/],
         [{ skillsFrom: { [REPO]: '997' } }, /skillsFrom must give each configured repo/], [{ skillsFrom: { 'O/other': 997 } }, /skillsFrom must give each configured repo/],
-        [{ apiKey: 'x' }, /apiKey is not a setting the tab changes/], [{ repos: {} }, /repos is not a setting/], [{ pollMinutes: 5, autoPublish: 1 }, /^autoPublish must be true or false$/]]) {
+        [{ apiKey: 5 }, /apiKey must be a string/], [{ repos: { 'not-a-repo': w.clone } }, /repos must map owner\/repo/], [{ bogus: 1 }, /bogus is not a setting the tab changes/],
+        [{ name: 'a<b' }, /name must be/], [{ cloudcliUrl: 'ftp://x' }, /cloudcliUrl must be/], [{ pruneDays: 0 }, /pruneDays must be/], [{ model: '' }, /model must be/],
+        [{ skills: { 'O/other': ['a'] } }, /skills must give/], [{ context: { 'O/other': ['a/b'] } }, /context must give/], [{ context: { [REPO]: ['a/b@'] } }, /context must give/],
+        [{ context: { [REPO]: [REPO] } }, /context must give/], [{ pollMinutes: 5, autoPublish: 1 }, /^autoPublish must be true or false$/]]) {
         assert.match((await save(bad)).error, why, JSON.stringify(bad));
       }
       assert.deepEqual(file(), raw, 'a refused save writes nothing, not even its good values');
       assert.equal((await save(undefined)).error, 'no settings given');
-      const r = await save({ pollMinutes: 5, skillsFrom: { [REPO]: 997 }, trustedAssociations: ['OWNER'], requiredSkills: [] });
+      const r = await save({ pollMinutes: 5, skillsFrom: { [REPO]: 997 }, trustedAssociations: ['OWNER'], skills: { default: [] } });
       assert.equal(r.error, undefined);
-      assert.deepEqual(file(), { ...raw, pollMinutes: 5, skillsFrom: { [REPO]: 997 }, trustedAssociations: ['OWNER'], requiredSkills: [] }, 'the rest of the file as it was');
+      assert.deepEqual(file(), { ...raw, pollMinutes: 5, skillsFrom: { [REPO]: 997 }, trustedAssociations: ['OWNER'], skills: { default: [] } }, 'the rest of the file as it was');
       assert.equal(fs.statSync(w.paths.config).mode & 0o777, 0o600, 'still readable by its owner only: it holds the key');
       assert.deepEqual([r.settings.pollMinutes, w.deps.config.pollMinutes, w.deps.config.skillsFrom], [5, 5, { [REPO]: 997 }], 'used from now on, not from the next poll');
+    }],
+    ['settings: the key is write-only', async () => {
+      const w = world();
+      fs.writeFileSync(w.paths.config, JSON.stringify({ apiKey: 'k-old', repos: { [REPO]: w.clone } }), { mode: 0o600 });
+      const save = (settings) => S.handle(w.deps, 'POST', '/settings', { settings });
+      const key = () => JSON.parse(fs.readFileSync(w.paths.config, 'utf8')).apiKey;
+      const r = await save({ apiKey: 'k-new' });
+      assert.equal(key(), 'k-new');
+      assert.ok(!JSON.stringify(r).includes('k-new') && !JSON.stringify(await S.handle(w.deps, 'GET', '/settings')).includes('k-new'), 'never sent back');
+      assert.equal((await save({ apiKey: '', pollMinutes: 7 })).error, undefined);
+      assert.deepEqual([key(), w.deps.config.apiKey], ['k-new', 'k-new'], 'an empty field keeps the stored key');
+    }],
+    ['settings: a checkout must be a clone of its repo', async () => {
+      const w = world({ io: { remoteRepo: async () => 'O/other' } });
+      const raw = { apiKey: 'k', repos: { [REPO]: w.clone } };
+      fs.writeFileSync(w.paths.config, JSON.stringify(raw), { mode: 0o600 });
+      const r = await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: w.clone } } });
+      assert.match(r.error, new RegExp(`repos must map owner/repo to its clone: ${REPO}: ${w.clone} is a clone of O/other`));
+      assert.match((await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: '/no/such/dir' } } })).error, /\/no\/such\/dir does not exist/);
+      assert.deepEqual(JSON.parse(fs.readFileSync(w.paths.config, 'utf8')), raw, 'nothing written');
+    }],
+    ['settings: a save that adds a repo checks the other keys against it', async () => {
+      const two = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-two-'));
+      tmps.push(two);
+      const w = world({ io: { remoteRepo: async (dir) => (dir === w.clone ? REPO : 'O/two') } });
+      fs.writeFileSync(w.paths.config, JSON.stringify({ apiKey: 'k', repos: { [REPO]: w.clone } }), { mode: 0o600 });
+      const r = await S.handle(w.deps, 'POST', '/settings', { settings: { repos: { [REPO]: w.clone, 'O/two': two }, context: { 'O/two': ['O/r'] }, skills: { default: ['x'], 'O/two': ['y'] } } });
+      assert.equal(r.error, undefined);
+      assert.deepEqual([w.deps.config.context, w.deps.config.skills], [{ 'O/two': ['O/r'] }, { default: ['x'], 'O/two': ['y'] }]);
+    }],
+    ['settings: an old kit config keeps its values', () => {
+      const c = S.normalizeConfig({ ignoreAuthors: ['coveralls'], skipLabels: ['go'], secretFiles: ['/s.sh'] });
+      assert.deepEqual([c.ignoreAuthors, c.skipLabels, c.secretFiles], [['coveralls'], ['go'], ['/s.sh']]);
+      const d = S.normalizeConfig({});
+      assert.deepEqual([d.ignoreAuthors, d.skipLabels, d.secretFiles, d.skills, d.context, d.name], [[], [], [], { default: [] }, {}, '']);
     }],
     ['config: skillsFrom is "base" or a PR number', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-cfg-'));

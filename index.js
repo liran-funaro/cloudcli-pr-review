@@ -536,7 +536,9 @@ function build(root, host) {
     const check = (label, on) => { const i = el('input', { type: 'checkbox' }); i.checked = on; return [i, el('label', {}, i, ` ${label}`)]; };
     const field = (name, control, hint) => el('label', { class: 'field' }, el('span', { class: 'name', text: name }), control, hint && el('span', { class: 'hint', text: hint }));
     const set = (legend, ...kids) => el('fieldset', {}, el('legend', { text: legend }), ...kids);
-    const list = (v) => input({ type: 'text' }, v.join(', '));
+    const text = (label, v) => input({ type: 'text', 'aria-label': label }, v ?? '');
+    const list = (label, v) => text(label, (v ?? []).join(', '));
+    const names = (i) => i.value.split(/[\s,]+/).filter(Boolean);
     const repos = Object.keys(d.repos);
     const skills = repos.map((r) => {
       const from = s.skillsFrom?.[r] ?? 'base';
@@ -548,39 +550,70 @@ function build(root, host) {
       return { r, pr, num, el: el('div', { class: 'field' }, el('span', { class: 'name', text: r }),
         el('label', {}, base, ' its base branch'), el('label', {}, pr, ' open PR #'), num) };
     });
+    // One row per watched repo: its clone, its own skills and its context repos. Remove takes the row out;
+    // the repo's PRs then wait, untouched, until it is added back.
+    const rows = [];
+    const rowsBox = el('div', {});
+    const addRow = (r = '', dir = '') => {
+      const who = r || 'new repo';
+      const x = { repo: text(`${who}: repo`, r), folder: text(`${who}: clone folder`, dir), skills: list(`${who}: skills`, s.skills?.[r]),
+        context: list(`${who}: context repos`, s.context?.[r]) };
+      const remove = el('button', { type: 'button', text: 'Remove' });
+      x.row = el('div', { class: 'repo' }, field('Repo', x.repo, 'owner/repo'), field('Clone folder', x.folder, 'A clone of it on this machine: reviews get worktrees beside it.'),
+        field('Its skills', x.skills, 'Empty: the default skills.'), field('Context repos', x.context, 'owner/repo or owner/repo@branch, opened read-only to its reviews.'), remove);
+      remove.addEventListener('click', () => x.row.remove());
+      rows.push(x);
+      rowsBox.append(x.row);
+    };
+    for (const r of repos) addRow(r, d.repos[r]);
+    const addRepo = el('button', { type: 'button', text: 'Add repo' });
+    addRepo.addEventListener('click', () => addRow());
     const [auto, autoLabel] = check('publish a review when it ends', s.autoPublish);
-    const poll = input({ type: 'number', min: '1' }, String(s.pollMinutes));
-    const perPr = input({ type: 'number', min: '1' }, String(s.perPrMinMinutes));
+    const poll = input({ type: 'number', min: '1', 'aria-label': 'Poll minutes' }, String(s.pollMinutes));
+    const perPr = input({ type: 'number', min: '1', 'aria-label': 'Minutes between runs' }, String(s.perPrMinMinutes));
+    const prune = input({ type: 'number', min: '1', 'aria-label': 'Prune days' }, String(s.pruneDays));
     const trusted = ASSOCIATIONS.map((a) => [a, ...check(a, s.trustedAssociations.includes(a))]);
-    const allowed = list(s.allowAuthors), ignore = list(s.ignoreAuthors), skip = list(s.skipLabels), required = list(s.requiredSkills);
+    const allowed = list('Allowed authors', s.allowAuthors), ignore = list('Ignored authors', s.ignoreAuthors), skip = list('Skipped labels', s.skipLabels);
+    const defaults = list('Default skills', s.skills?.default), secrets = list('Secret files', s.secretFiles);
+    const name = text('Your name', s.name), url = text('CloudCLI address', s.cloudcliUrl), model = text('Model', s.model);
+    const key = input({ type: 'password', autocomplete: 'off', 'aria-label': 'API key' }, '');
     const save = el('button', { type: 'submit', text: 'Save' });
     const cancel = el('button', { type: 'button', text: 'Cancel' });
-    const names = (i) => i.value.split(/[\s,]+/).filter(Boolean);
     const form = el('form', { class: 'settings' },
       el('p', { class: 'meta', text: 'PR Reviews settings' }),
       settingsError && el('p', { class: 'err', text: settingsError }),
-      set('Review skills', el('p', { class: 'hint', text: 'Where each repo\'s review skills come from. A PR that is no longer open falls back to the base branch.' }), ...skills.map((x) => x.el)),
+      set('You and CloudCLI', field('Your name', name, 'As reviews say it on GitHub ("posted from …\'s account"). Empty: your GitHub profile name.'),
+        field('CloudCLI address', url), field('API key', key, `API key: ${d.apiKeySet ? 'set' : 'not set'}. Type a new one to replace it (Settings > API & Tokens); left empty, it stays.`),
+        field('Model', model)),
+      set('Repos', rowsBox, addRepo),
+      set('Review skills', el('p', { class: 'hint', text: 'Where each repo\'s review skills come from. A PR that is no longer open falls back to the base branch.' }), ...skills.map((x) => x.el),
+        field('Default skills', defaults, 'For a repo with none of its own. The plugin checks the agent invoked them. Empty: general judgment.')),
       set('Publishing', autoLabel, el('p', { class: 'hint', text: 'Off: every review waits for Publish. A review of your own PR always does.' })),
-      set('Schedule', field('Poll every (minutes)', poll), field('At most one run per PR every (minutes)', perPr)),
+      set('Schedule', field('Poll every (minutes)', poll), field('At most one run per PR every (minutes)', perPr), field('Forget an ended PR after (days)', prune)),
       set('Trusted authors', el('p', { class: 'hint', text: 'A PR by one of these runs in auto mode: it may build and run tests. Any other runs read-only, and one by an author with no commit in the repo yet is not reviewed until you allow them.' }),
         el('div', { class: 'checks' }, ...trusted.map((t) => t[2]))),
       set('Lists', field('Allowed authors', allowed, 'Not trusted, but allowed: their PRs are reviewed read-only. Allow adds one from a PR\'s row.'),
         field('Ignored authors', ignore, 'Their PRs are not reviewed, and their comments start no run.'),
         field('Skipped labels', skip, 'Repo labels the agent never picks.'),
-        field('Required skills', required, 'The skills a run checks the agent invoked. Empty turns the check off.')),
-      set('In the config file', el('p', {}, 'Repos: ', ...repos.flatMap((r, i) => [i ? ', ' : '', el('code', { text: `${r} → ${d.repos[r]}` })])),
-        el('p', { text: `API key: ${d.apiKeySet ? 'set' : 'not set: create one in Settings > API & Tokens'}.` }),
-        el('p', {}, 'These are changed in ', el('code', { text: d.file }), '.')),
+        field('Secret files', secrets, 'Files whose values must never appear in a review.')),
+      el('p', { class: 'hint' }, 'Saved in ', el('code', { text: d.file }), '.'),
       el('div', { class: 'buttons' }, save, cancel));
     cancel.addEventListener('click', () => { settings = null; settingsError = ''; load(); });
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       save.disabled = true;
+      const live = rows.filter((x) => x.row.isConnected && x.repo.value.trim());
+      const per = (f) => Object.fromEntries(live.filter((x) => names(x[f]).length).map((x) => [x.repo.value.trim(), names(x[f])]));
+      const kept = new Set(live.map((x) => x.repo.value.trim()));
       const given = {
-        skillsFrom: Object.fromEntries(skills.map((x) => [x.r, x.pr.checked ? Number(x.num.value) : 'base'])),
-        autoPublish: auto.checked, pollMinutes: Number(poll.value), perPrMinMinutes: Number(perPr.value),
+        skillsFrom: Object.fromEntries(skills.filter((x) => kept.has(x.r)).map((x) => [x.r, x.pr.checked ? Number(x.num.value) : 'base'])),
+        autoPublish: auto.checked, pollMinutes: Number(poll.value), perPrMinMinutes: Number(perPr.value), pruneDays: Number(prune.value),
         trustedAssociations: trusted.filter((t) => t[1].checked).map((t) => t[0]),
-        allowAuthors: names(allowed), ignoreAuthors: names(ignore), skipLabels: names(skip), requiredSkills: names(required),
+        allowAuthors: names(allowed), ignoreAuthors: names(ignore), skipLabels: names(skip), secretFiles: names(secrets),
+        name: name.value.trim(), cloudcliUrl: url.value.trim(), model: model.value.trim(),
+        repos: Object.fromEntries(live.map((x) => [x.repo.value.trim(), x.folder.value.trim()])),
+        skills: { default: names(defaults), ...per('skills') }, context: per('context'),
+        ...(key.value ? { apiKey: key.value } : {}),
       };
       let r;
       try {
@@ -590,7 +623,8 @@ function build(root, host) {
       }
       if (r?.error) {
         settingsError = String(r.error);
-        settings = { ...d, settings: given }; // what the user typed stays
+        const { apiKey, repos: typed, ...shown } = given;
+        settings = { ...d, repos: typed, settings: { ...d.settings, ...shown } }; // what was typed stays; the key is typed again
         wrap.replaceChildren(...settingsPanel(settings));
         return;
       }

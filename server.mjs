@@ -24,9 +24,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUSY = ['running', 'slow'];
 const DEFAULTS = {
   repos: {}, apiKey: '', name: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
-  trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: [], ignoreAuthors: ['coveralls'], promptFile: null,
-  secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, skills: { default: [] },
-  autoPublish: true, skipLabels: ['go'], // `go` ("Pull requests that update go code") fits every PR of a Go repo
+  trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: [], ignoreAuthors: [], promptFile: null,
+  secretFiles: [], pruneDays: 7, skills: { default: [] },
+  autoPublish: true, skipLabels: [],
   context: {}, // per repo: the repos opened to its reviews, read-only (`owner/repo` or `owner/repo@branch`)
   skillsFrom: {}, // per repo: where the review skills come from, 'base' (the default) or an open PR's number
 };
@@ -115,7 +115,6 @@ export function normalizeConfig(raw) {
   c.promptFile = tilde(c.promptFile);
   c.secretFiles = (c.secretFiles ?? []).map(tilde);
   c.skills = { default: [], ...(raw.skills ?? (raw.requiredSkills ? { default: raw.requiredSkills } : {})) };
-  c.requiredSkills = c.skills.default; // ponytail: the Settings panel's field until it edits `skills`
   return c;
 }
 
@@ -1460,14 +1459,14 @@ async function tick(deps) {
 // when it was skipped, at that commit and any later one that leaves them so.
 // On a PR whose author is blocked, it allows the author first: added to `allowAuthors`, which covers their
 // other PRs too, from now on.
-function reviewNow(deps, key, allowClaude = false) {
+async function reviewNow(deps, key, allowClaude = false) {
   const e = stateOf(deps).prs[key];
   if (!e) return { error: `${key} is not a watched PR` };
   if (allowClaude && e.status !== 'skipped') return { error: `${key} is ${e.status}, not skipped` };
   const allowing = !!e.authorBlocked && !allowClaude;
   if ([...BUSY, ...L.TERMINAL, ...(allowClaude || allowing ? [] : ['skipped'])].includes(e.status)) return { error: `${key} is ${e.status}` };
   if (allowing) {
-    const saved = saveSettings(deps, { allowAuthors: [...normalizeConfig(deps.config ?? {}).allowAuthors, e.author] });
+    const saved = await saveSettings(deps, { allowAuthors: [...normalizeConfig(deps.config ?? {}).allowAuthors, e.author] });
     if (saved.error) return saved;
     for (const o of Object.values(stateOf(deps).prs).filter((o) => o.authorBlocked && o.author === e.author)) {
       delete o.authorBlocked;
@@ -1659,34 +1658,56 @@ const waitingFor = (e) => {
   return why.length ? `${why.join(' and ')} since the last review` : '';
 };
 
-// The settings the tab may change, each with its check (an error, or null). The rest of the file (apiKey,
-// repos, cloudcliUrl, model, promptFile, secretFiles, pruneDays) is never sent to the tab nor changed by it.
+// The settings the tab may change, each with its check (an error, or null; a promise for one that reads the
+// disk). `repos` is the repos the save leaves configured. The API key goes in but never comes back out.
 const ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE'];
 const names = (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim() === x && x) ? null : 'must be a list of names');
 const minutes = (v) => (Number.isInteger(v) && v >= 1 ? null : 'must be a whole number of minutes, 1 or more');
+const isMap = (v) => v && typeof v === 'object' && !Array.isArray(v);
+const isRepo = (r) => !!L.parseContextEntry(r) && !r.includes('@');
 const SETTINGS = {
   autoPublish: (v) => (typeof v === 'boolean' ? null : 'must be true or false'),
   pollMinutes: minutes,
   perPrMinMinutes: minutes,
+  pruneDays: (v) => (Number.isInteger(v) && v >= 1 ? null : 'must be a whole number of days, 1 or more'),
   trustedAssociations: (v) => names(v) ?? (v.every((x) => ASSOCIATIONS.includes(x)) ? null : `must be among ${ASSOCIATIONS.join(', ')}`),
   allowAuthors: names,
   ignoreAuthors: names,
   skipLabels: names,
-  requiredSkills: names,
+  secretFiles: names,
+  name: (v) => (typeof v === 'string' && v.length <= 100 && !/[<\r\n]/.test(v) ? null : 'must be a name of up to 100 characters, with no "<" or line break'),
+  cloudcliUrl: (v) => (typeof v === 'string' && /^https?:\/\/[^\s/]+/.test(v) ? null : 'must be an http:// or https:// address'),
+  model: (v) => (typeof v === 'string' && v.trim() && v.trim() === v ? null : 'must be a model name'),
+  apiKey: (v) => (typeof v === 'string' ? null : 'must be a string'),
+  skills: (v, repos) => (isMap(v) && Object.entries(v).every(([r, l]) => (r === 'default' || repos.includes(r)) && !names(l))
+    ? null : 'must give "default" or a configured repo a list of skill names'),
+  context: (v, repos) => (isMap(v) && Object.entries(v).every(([r, l]) => repos.includes(r) && Array.isArray(l) && l.every((x) => L.parseContextEntry(x) && L.parseContextEntry(x).repo !== r))
+    ? null : 'must give a configured repo a list of other repos, each owner/repo or owner/repo@branch'),
   skillsFrom: (v, repos) => (v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([r, f]) => repos.includes(r) && (f === 'base' || (Number.isInteger(f) && f > 0)))
     ? null : 'must give each configured repo "base" or a PR number'),
+  repos: async (v, repos, deps) => {
+    if (!isMap(v) || !Object.entries(v).every(([r, d]) => isRepo(r) && typeof d === 'string' && d)) return 'must map owner/repo to the folder of its clone';
+    for (const [r, d] of Object.entries(v)) {
+      const dir = tilde(d);
+      if (!fs.existsSync(dir)) return `must map owner/repo to its clone: ${r}: ${d} does not exist`;
+      const remote = await deps.io.remoteRepo(dir).catch(() => null);
+      if (remote !== r) return `must map owner/repo to its clone: ${r}: ${d} is a clone of ${remote ?? 'no GitHub repo'}`;
+    }
+    return null;
+  },
 };
+const SHOWN = Object.keys(SETTINGS).filter((k) => k !== 'apiKey' && k !== 'repos');
 
 function settingsJson(deps) {
   const file = pathsOf(deps).config;
   const raw = deps.io.readJson(file, null) ?? {};
   const c = normalizeConfig(raw);
-  return { file, apiKeySet: !!c.apiKey, repos: c.repos, settings: Object.fromEntries(Object.keys(SETTINGS).map((k) => [k, c[k]])) };
+  return { file, apiKeySet: !!c.apiKey, repos: c.repos, settings: Object.fromEntries(SHOWN.map((k) => [k, c[k]])) };
 }
 
 // Writes the given settings into the config file, keeping every other key as it is, and uses them from now on.
-// All are checked first: one bad value saves nothing.
-function saveSettings(deps, given) {
+// All are checked first: one bad value saves nothing. An empty apiKey keeps the stored one.
+async function saveSettings(deps, given) {
   if (!given || typeof given !== 'object' || Array.isArray(given)) return { error: 'no settings given' };
   const file = pathsOf(deps).config;
   let raw;
@@ -1696,10 +1717,15 @@ function saveSettings(deps, given) {
     return { error: `config file ${file} is not valid JSON: ${e.message}` };
   }
   if (!raw) return { error: `config file missing: ${file}` };
-  const repos = Object.keys(normalizeConfig(raw).repos);
-  const errors = Object.entries(given).map(([k, v]) => (k in SETTINGS ? (SETTINGS[k](v, repos) && `${k} ${SETTINGS[k](v, repos)}`) : `${k} is not a setting the tab changes`)).filter(Boolean);
+  const repos = Object.keys(isMap(given.repos) ? given.repos : normalizeConfig(raw).repos);
+  const errors = [];
+  for (const [k, v] of Object.entries(given)) {
+    const why = k in SETTINGS ? await SETTINGS[k](v, repos, deps) : 'is not a setting the tab changes';
+    if (why) errors.push(`${k} ${why}`);
+  }
   if (errors.length) return { error: errors.join('; ') };
-  deps.io.writeJsonAtomic(file, { ...raw, ...given }, 0o600);
+  const { apiKey, ...rest } = given;
+  deps.io.writeJsonAtomic(file, { ...raw, ...rest, ...(apiKey ? { apiKey } : {}) }, 0o600);
   const { config, problems } = loadConfig(deps.io, file);
   sched.problems = problems;
   if (!problems.length) deps.config = config;
