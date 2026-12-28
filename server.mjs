@@ -180,6 +180,14 @@ export async function pollOnce(deps) {
       errors.push(`${repo}: ${e.message}`);
       continue;
     }
+    // The head's Actions jobs, for a PR with failed checks or a re-run to follow. A failed read skips only its CI step.
+    const jobs = [];
+    for (const pr of open) {
+      const ci = state.prs[L.prKey(repo, pr.number)]?.ci;
+      const follow = ci?.head === pr.headSha && (ci.pending.length || Object.keys(ci.env).length);
+      jobs.push(['FAILURE', 'ERROR'].includes(pr.checksState) || follow
+        ? await io.headJobs(repo, pr.headSha).catch((err) => (errors.push(`${L.prKey(repo, pr.number)}: checks: ${err.message}`), null)) : null);
+    }
     const first = !state.repos[repo]?.importedAt;
     if (first) state.repos[repo] = { ...state.repos[repo], importedAt: now };
     const seen = new Set();
@@ -229,6 +237,10 @@ export async function pollOnce(deps) {
       if (deps_.length) e.dependsOn = deps_;
       else delete e.dependsOn;
     });
+    for (const [i, pr] of open.entries()) {
+      const e = state.prs[L.prKey(repo, pr.number)];
+      if (!BUSY.includes(e.status)) await ciPoll(e, pr, jobs[i], deps, { blocked: L.authorBlocked(pr, cfg, opts.me), now });
+    }
     // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
     // `closed` without `mergeChecked`, so a later poll asks again.
     for (const e of Object.values(state.prs)) {
@@ -260,6 +272,27 @@ export async function pollOnce(deps) {
   }
   save(deps);
   return { errors };
+}
+
+// A new head starts the CI record over. With the head's jobs: the re-runs and issues the record says are due, then a
+// run with reason `checks` when a failure is still to be judged, under the same guards as the other reasons.
+async function ciPoll(e, pr, jobs, deps, { blocked, now }) {
+  if (e.ci && e.ci.head !== pr.headSha) {
+    e.ci = CK.emptyCi(pr.headSha);
+    delete e.ciNote;
+  }
+  if (!jobs) return;
+  const r = CK.followUp(e.ci ?? CK.emptyCi(pr.headSha), jobs, now);
+  e.ci = r.ci;
+  const notes = await ciActions(e, r, deps);
+  if (notes.length) e.ciNote = notes.join('; ');
+  const judge = CK.toJudge(e.ci, jobs, now);
+  e.ci = judge.ci;
+  if (judge.jobs.length && !blocked && !e.fixOpen) {
+    if (!e.needsRun) e.changedAt = now;
+    Object.assign(e, { needsRun: true, reasons: [...new Set([...(e.needsRun ? e.reasons ?? [] : []), 'checks'])] });
+    if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
+  }
 }
 
 const sessionsOf = (e) => [e.sessionId, e.earlierSessionId].filter(Boolean);
@@ -634,7 +667,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
   }
   // Failed checks at this head: each failed Actions job the reviewer has not judged yet, with its log, and the repo's
   // flaky-test issues to match it against. A new head starts the CI record over.
-  if (e.ci?.head !== head) e.ci = CK.emptyCi(head);
+  if (e.ci?.head !== head) {
+    e.ci = CK.emptyCi(head);
+    delete e.ciNote;
+  }
   let checkJobs = [];
   try {
     const judge = CK.toJudge(e.ci, await io.headJobs(e.repo, head), deps.now());
@@ -1743,7 +1779,7 @@ export function statusJson(deps) {
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
       ...(sched.ranking && sched.running === e.key ? { status: 'running', statusDetail: 'ranking' }
-        : { status: e.manual ? 'queued' : shownStatus(e, deps, now), statusDetail: (e.status === 'reviewed' && fixLine(e, deps)) || e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
+        : { status: e.manual ? 'queued' : shownStatus(e, deps, now), statusDetail: (e.status === 'reviewed' && fixLine(e, deps)) || [e.statusDetail, e.ciNote].filter(Boolean).join('; ') || waitingFor(e) || pendingWhy(e, deps) }),
       fixer: e.fixerSessionId ? { sessionId: e.fixerSessionId, name: e.fixerName ?? e.fixerSessionId } : null, fixReplies: fixReplies(e, deps),
       fixState: e.fixState ?? null, fixRound: e.fixRound ?? 0, fixWaiting: e.fixWaiting?.length ?? 0,
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,

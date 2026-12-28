@@ -2059,6 +2059,61 @@ for (const [name, fn] of tests) {
       await S.pollOnce(w.deps);
       assert.equal(w.pr1().checksWaiting, false, 'and clear once they ran');
     }],
+    ...(() => {
+      // The poll follows a failed Actions job: re-runs, the issue it files, and the reason that asks the reviewer.
+      const j = { runId: 9, attempt: 1, jobId: 100, name: 'IT', workflow: 'CI', status: 'completed', conclusion: 'failure', completedAt: T, failedStep: 'Run make test', url: 'https://github.com/O/r/actions/runs/9/job/100' };
+      const again = (o) => ({ ...j, attempt: 2, jobId: 101, url: 'https://github.com/O/r/actions/runs/9/job/101', ...o });
+      const pending = (issue) => CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'timing', issue }], [j], T).ci;
+      const poll = async ({ ci, ciNote, checksState = 'FAILURE', io = {} } = {}) => {
+        const w = world({ prs: { [REPO]: [mkPr(1, { checksState })] }, entries: entry({ status: 'reviewed', needsRun: false, reasons: [], lastReviewedSha: 'h1', ...(ci ? { ci } : {}), ...(ciNote ? { ciNote } : {}) }), io });
+        await S.pollOnce(w.deps);
+        return { w, detail: (await S.handle(w.deps, 'GET', '/status')).prs.find((p) => p.number === 1).statusDetail };
+      };
+      return [
+        ['ci poll: an unjudged failure queues a run with reason checks', async () => {
+          const { w } = await poll({ io: { headJobs: async () => [j] } });
+          assert.deepEqual([w.pr1().needsRun, w.pr1().reasons, w.pr1().status, w.pr1().ci.head], [true, ['checks'], 'waiting', 'h1']);
+          const judged = await poll({ ci: { ...CK.emptyCi('h1'), judged: { '9/IT#1': true } }, io: { headJobs: async () => [j] } });
+          assert.equal(judged.w.pr1().needsRun, false, 'a judged failure asks nothing');
+        }],
+        ['ci poll: a passing re-run files the issue and says so', async () => {
+          const { w, detail } = await poll({ ci: pending(781), checksState: 'SUCCESS', io: { headJobs: async () => [again({ conclusion: 'success' })],
+            getIssue: async (repo, n) => ({ number: n, state: 'CLOSED', body: 'b' }) } });
+          const [[repo, n, x]] = w.calls.updateIssue;
+          assert.deepEqual([repo, n, x.state], [REPO, 781, 'open']);
+          assert.match(x.body, /Seen flaking: 1 time/);
+          assert.match(detail, /flaky: counted on #781 \(1\), reopened$/);
+          assert.deepEqual([w.pr1().ci.pending, w.pr1().needsRun], [[], false]);
+        }],
+        ['ci poll: a new issue opens with the AI mark, the agent\'s text, then the counter', async () => {
+          const { w, detail } = await poll({ ci: pending({ title: '[flaky test] TestA', body: 'Observed failure', labels: ['flaky-test', 'nope'] }), checksState: 'SUCCESS',
+            io: { headJobs: async () => [again({ conclusion: 'success' })], repoLabels: async () => [{ name: 'flaky-test', description: '' }] } });
+          const [[, x]] = w.calls.createIssue;
+          assert.deepEqual(x.labels, ['flaky-test']);
+          assert.match(x.body, /^<sub>🤖 AI-generated<\/sub>\n\nObserved failure\n\n<!-- pr-review:flaky-count -->/);
+          assert.match(detail, /flaky: opened #1010/);
+        }],
+        ['ci poll: a refused re-run is counted and noted', async () => {
+          const { w, detail } = await poll({ ci: pending(781), io: { headJobs: async () => [again()], rerunJob: async () => { throw new Error('HTTP 403'); } } });
+          assert.equal(w.pr1().ci.reruns['9/IT'], 2);
+          assert.match(detail, /re-run refused: HTTP 403/);
+        }],
+        ['ci poll: a secret in the issue text stops the write', async () => {
+          const { w, detail } = await poll({ ci: pending({ title: '[flaky test] TestA', body: 'token cloudcli-key-123456', labels: [] }), checksState: 'SUCCESS',
+            io: { headJobs: async () => [again({ conclusion: 'success' })] } });
+          assert.deepEqual([w.calls.createIssue, w.calls.updateIssue], [undefined, undefined]);
+          assert.match(detail, /issue not filed: secret \(value of apiKey\)/);
+        }],
+        ['ci poll: a new head starts over', async () => {
+          const { w } = await poll({ ci: { ...CK.emptyCi('h0'), reruns: { '9/IT': 2 } }, ciNote: 'flaky: opened #5', checksState: null });
+          assert.deepEqual([w.pr1().ci, w.pr1().ciNote], [CK.emptyCi('h1'), undefined]);
+        }],
+        ['ci poll: a failed job read skips only the CI step', async () => {
+          const { w } = await poll({ io: { headJobs: async () => { throw new Error('HTTP 502'); } } });
+          assert.deepEqual([w.pr1().needsRun, w.pr1().checksState], [false, 'FAILURE']);
+        }],
+      ];
+    })(),
     ['a reviewed PR is pending-review while his draft is open or he never submitted; the stored status and runs ignore it', async () => {
       const open = [mkPr(1, { headSha: 'h1' })];
       const mine = [{ kind: 'review', author: 'pat', authorType: 'User', at: T - 30 * min }]; // his own submit: not a reason to run
