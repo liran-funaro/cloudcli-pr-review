@@ -224,7 +224,8 @@ export class PartialWriteError extends Error {
 // `create review`, `thread <path>:<line>` (`thread <path>` on a whole file), `reply <thread>`, `edit <id>`, `delete <id>`.
 // The review body is never written: GitHub refuses to set the body of a pending review that has none, and
 // drops an API-set body on submit, so the summary stays in the plugin's record for the user to paste.
-// No review is created for a plan with nothing to put in it. `send` is the GraphQL call (check.mjs passes a fake).
+// No review is created for a plan with no thread or reply: its edits (of published comments, with no draft) go on their own.
+// `send` is the GraphQL call (check.mjs passes a fake).
 export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql }) {
   const done = [];
   const step = async (what, query, input) => {
@@ -236,8 +237,7 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql 
       throw new PartialWriteError(`${what} failed after ${done.length} successful mutation(s): ${e.message}`, done, what);
     }
   };
-  if (!reviewId) {
-    if (!plan.threads.length && !plan.replies.length) return null;
+  if (!reviewId && (plan.threads.length || plan.replies.length)) {
     const d = await step('create review',
       'mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id}}}',
       { pullRequestId: prNodeId, commitOID: headSha });
@@ -263,7 +263,7 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql 
   for (const id of plan.deletes) {
     await step(`delete ${id}`, 'mutation($input:DeletePullRequestReviewCommentInput!){deletePullRequestReviewComment(input:$input){clientMutationId}}', { id });
   }
-  return reviewId;
+  return reviewId ?? null;
 }
 
 // The publish: the bot marks first (each an edit of one comment's body), then the submit, always as a

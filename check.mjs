@@ -28,6 +28,60 @@ const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', effo
 
 const tests = [
   ...(() => {
+    // Keys (PR 1001): the agent names each comment it writes, the plugin hides the name in it, and a block that
+    // repeats a comment by its key amends that comment, pending or published, instead of posting it again.
+    const anchors = new Map([['a.go', { RIGHT: new Map([[2, 0], [3, 0], [4, 0]]), LEFT: new Map() }]]);
+    const TAG = (k) => `<!-- pr-review:${k} -->`;
+    const A = (x, k) => `<sub>🤖 AI-generated</sub>\n\n${x}\n\n${TAG(k)}`;
+    const mine = (id, body, o = {}) => ({ id, threadId: `T-${id}`, path: 'a.go', line: 4, side: 'RIGHT', startLine: null, startSide: null, originalLine: 4, subjectType: 'LINE', body, ...o });
+    // c1 is the agent's, in the draft, keyed k1.
+    const live = { id: 'R', body: '', comments: [mine('c1', A('old', 'k1'))] };
+    const tagged = L.tagOrigins(live, { id: 'R', body: '', comments: [mine('c1', A('old', 'k1'))], marked: true });
+    const th = (id, comments, o = {}) => ({ id, path: 'a.go', line: 2, comments: { nodes: comments.map(([cid, who, body]) => ({ id: cid, author: { login: who }, body })) }, ...o });
+    const threads = [th('T1', [['p1', 'pat', A('✅ the fix is right', 'ok-fix')], ['x1', 'author', 'thanks']]), th('T2', [['p2', 'pat', 'his own, no key']]),
+      th('T3', [['p3', 'other', A('not his', 'theirs')]]), th('T-c1', [['c1', 'pat', A('old', 'k1')]])];
+    const published = L.publishedKeys(threads, 'pat', new Set(['c1']));
+    const val = (comments, o = {}) => L.validateDesired({ ...PRIO, comments, audit: [], ...o }, tagged, new Set(['T1', 'T2']), anchors, '', { published });
+    const marked = (v) => L.markAgentText(v.plan, tagged, NAME);
+    return [
+      ['keys: a new comment\'s key is hidden in its body, and the agent is shown the key, not the tag', () => {
+        const v = val([{ id: 'c1' }, { key: 'nit-early-return', path: 'a.go', line: 3, body: '⚠️ Nit: return early' }]);
+        assert.equal(v.ok, true, v.errors?.join());
+        assert.deepEqual(marked(v).threads.map((t) => t.body), [A('⚠️ Nit: return early', 'nit-early-return')]);
+        assert.deepEqual([tagged.comments[0].key, tagged.comments[0].body, tagged.comments[0].origin], ['k1', 'old', 'agent'], 'the draft\'s comment: its key, its own text, still the agent\'s');
+        assert.equal(L.ownText(A('x', 'k')), 'x');
+        assert.equal(L.withMark(A('x', 'k'), 'agent'), A('x', 'k'), 'marking keeps the key');
+      }],
+      ['keys: only the user\'s published comments that carry a key are matched, not the draft\'s', () => {
+        assert.deepEqual(published, [{ id: 'p1', key: 'ok-fix', threadId: 'T1', body: '✅ the fix is right' }]);
+      }],
+      ['keys: a comment already published is not posted again; changed, it is edited in place, marked and keyed', () => {
+        const same = val([{ id: 'c1' }, { key: 'ok-fix', path: 'a.go', line: 2, body: '✅ the fix is right' }]);
+        assert.deepEqual([same.ok, same.plan.threads, same.plan.edits, same.plan.deletes], [true, [], [], []]);
+        const changed = val([{ id: 'c1' }, { key: 'ok-fix', path: 'a.go', line: 2, body: '✅ the fix is right, and tested' }]);
+        assert.deepEqual(changed.plan.threads, []);
+        assert.deepEqual(marked(changed).edits, [{ id: 'p1', body: A('✅ the fix is right, and tested', 'ok-fix'), key: 'ok-fix', published: true }]);
+        const reply = val([{ id: 'c1' }, { key: 'ok-fix', replyTo: 'T1', body: '✅ the fix is right' }]);
+        assert.deepEqual([reply.plan.replies, reply.plan.edits], [[], []], 'a reply by key, too');
+      }],
+      ['keys: a key in the draft amends that comment; at another line it is posted there and the old one goes', () => {
+        const v = val([{ key: 'k1', path: 'a.go', line: 4, body: 'new' }]);
+        assert.deepEqual([v.plan.threads, v.plan.deletes], [[], []]);
+        assert.deepEqual(marked(v).edits, [{ id: 'c1', body: A('new', 'k1'), key: 'k1' }]);
+        assert.deepEqual(val([{ key: 'k1', path: 'a.go', line: 4, body: 'old' }]).plan.edits, [], 'unchanged: nothing');
+        const moved = val([{ key: 'k1', path: 'a.go', line: 3, body: 'old' }]);
+        assert.deepEqual([moved.plan.threads.map((t) => [t.line, t.key]), moved.plan.deletes], [[[3, 'k1']], ['c1']]);
+        assert.deepEqual(marked(val([{ id: 'c1', body: 'by id' }])).edits, [{ id: 'c1', body: A('by id', 'k1'), key: 'k1' }], 'an edit by id keeps its key');
+      }],
+      ['keys: a key used twice, on the same comment as its id, or not a short name, is refused', () => {
+        assert.match(val([{ id: 'c1' }, { key: 'a', path: 'a.go', body: 'x' }, { key: 'a', path: 'a.go', body: 'y' }]).errors.join(), /key a appears more than once/);
+        assert.match(val([{ id: 'c1' }, { key: 'k1', path: 'a.go', line: 4, body: 'x' }]).errors.join(), /c1 appears more than once/);
+        assert.match(val([{ key: 'no spaces', path: 'a.go', body: 'x' }]).errors.join(), /comments\[0\]\.key must be/);
+        assert.match(val([{ key: 'x-->', path: 'a.go', body: 'x' }]).errors.join(), /comments\[0\]\.key must be/);
+      }],
+    ];
+  })(),
+  ...(() => {
     // The loop's local draft: L1 and L2 at a.go:3 and b.go:9.
     const item = (id, o = {}) => ({ id, path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, subjectType: 'LINE', body: `${id} text`, ...o });
     const loop = (o = {}) => ({ ...LP.emptyLoop(), comments: [item('L1'), item('L2', { path: 'b.go', line: 9 })], next: 3, ...o });
@@ -3133,6 +3187,9 @@ for (const [name, fn] of tests) {
           sent.length = 0;
           assert.equal(await realIo.applyPlan({ prNodeId: 'P', reviewId: null, headSha: 'h', plan: { ...plan, threads: [], replies: [], edits: [], deletes: [] }, send }), null);
           assert.deepEqual(sent, [], 'no empty pending review is created');
+          await realIo.applyPlan({ prNodeId: 'P', reviewId: null, headSha: 'h', plan: { ...plan, threads: [], replies: [], deletes: [] }, send });
+          assert.deepEqual(sent, ['UpdatePullRequestReviewComment'], 'with no draft, an edit of a published comment still goes, and no review is created');
+          sent.length = 0;
           const { sent: s2, e } = await partial(0);
           assert.equal(e.status, 'reviewed');
           assert.deepEqual(s2, ['UpdatePullRequestReviewComment', 'DeletePullRequestReviewComment']);
@@ -3787,11 +3844,12 @@ for (const [name, fn] of tests) {
             'the agent\'s text marked as written, his edited comment not');
           const e = w.pr1();
           assert.deepEqual([e.status, e.statusDetail, e.lastReviewedSha, e.lastEventAt, e.needsRun, e.lastRunAt, e.lastRunUserChanges],
-            ['reviewed', 'applied from session; not published: press Publish', 'h1', 0, false, undefined, 1]);
+            ['reviewed', 'applied from session; held: 1 of your comments were not audited', 'h1', 0, false, undefined, 1]);
+          assert.equal(w.calls.publishReview, undefined, 'the agent changed his comment: held for his Publish');
           const pend = S.statusJson(w.deps).prs[0].pending;
           assert.ok(pend.length >= 1 && pend.every((x) => ['you', 'agent'].includes(x.who) && typeof x.text === 'string' && !x.text.includes('\n')), 'the row lists what waits in the draft');
           assert.ok(pend.some((x) => x.who === 'you') && pend.some((x) => x.who === 'agent'), 'his and the agent\'s');
-          assert.equal(e.published, false, 'Apply from session ends unpublished, like a run');
+          assert.equal(e.published, false, 'a held Apply ends unpublished, like a held run');
           assert.deepEqual([e.priority, e.priorityWhy], ['P1', 'a bug to fix before merge'], 'the block\'s priority replaces the last');
           assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'new sum');
           assert.match(realIo.readText(path.join(w.record, 'your-comments.log.md'), ''), /Reason: added the number/);
@@ -3951,15 +4009,17 @@ for (const [name, fn] of tests) {
       const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
       const answer = (o = {}) => block({ body: 'Please split it.', comments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { path: 'a.go', line: 2, body: 'new point' }], audit: agree('c2', 'c3'), ...o });
       const mk = ({ replies = [answer()], association = 'MEMBER', author, body = '', entries = entry() } = {}) => {
-        const g = { live: { id: 'R', body, comments: [cm('c1', 'mine'), cm('c2', 'his edit'), cm('c3', 'his')] }, sent: [], submits: [], failSubmit: null };
+        const g = { live: { id: 'R', body, comments: [cm('c1', 'mine'), cm('c2', 'his edit'), cm('c3', 'his')] }, sent: [], submits: [], published: [], failSubmit: null };
         const send = async (query, { input }) => {
           const name = /mutation\(\$input:(\w+)Input/.exec(query)[1];
           g.sent.push([name, input]);
+          if (name === 'AddPullRequestReview') { g.live = { id: 'R2', body: '', comments: [] }; return { addPullRequestReview: { pullRequestReview: { id: 'R2' } } }; }
           if (name === 'AddPullRequestReviewThread') g.live.comments.push(cm('n' + g.live.comments.length, input.body));
-          if (name === 'UpdatePullRequestReviewComment') g.live.comments.find((x) => x.id === input.pullRequestReviewCommentId).body = input.body;
+          if (name === 'UpdatePullRequestReviewComment') [...(g.live?.comments ?? []), ...g.published].find((x) => x.id === input.pullRequestReviewCommentId).body = input.body;
           if (name === 'SubmitPullRequestReview') {
             if (g.failSubmit) throw new Error(g.failSubmit);
             if (g.needBody && !input.body) throw new Error("graphql failed: Body can't be blank");
+            g.published.push(...g.live.comments);
             g.submits.push({ input, comments: g.live.comments.map((x) => [x.id, x.body]) });
             g.live = null;
             return { submitPullRequestReview: { pullRequestReview: { id: input.pullRequestReviewId } } };
@@ -4334,6 +4394,23 @@ for (const [name, fn] of tests) {
           g.live.comments[2].body = 'his, with gho_faketoken_123456'; // the user's edit after the run
           assert.equal((await publishRpc(w)).error, 'publish failed: secret in review (value of gh token)');
           assert.equal(g.submits.length, 0);
+        }],
+        ['PR 1001: Apply after a published review posts only what is new, publishes it, and repeats neither comments nor the summary', async () => {
+          const { w, g } = mk({ replies: [answer({ comments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { key: 'k-new', path: 'a.go', line: 2, body: 'new point' }] })] });
+          // The published comments, as GitHub's review threads list them.
+          w.io.reviewThreads = async () => g.published.map((c) => ({ id: c.threadId, path: c.path, line: c.line, comments: { nodes: [{ id: c.id, author: { login: 'pat' }, body: c.body }] } }));
+          await S.runOne(K, w.deps);
+          assert.deepEqual([g.submits.length, w.pr1().published, g.live], [1, true, null], 'the run published, and no draft is left');
+          // The user chats on in the review session; the agent's reply repeats its comment by key, adds one, and keeps the summary.
+          const jsonl = path.join(w.tmp, 't.jsonl');
+          const turn = (text) => JSON.stringify({ type: 'assistant', timestamp: new Date(T + min).toISOString(), message: { content: [{ type: 'text', text }] } });
+          fs.writeFileSync(jsonl, turn(block({ body: 'Please split it.', comments: [{ key: 'k-new', path: 'a.go', line: 2, body: 'new point' }, { key: 'k-more', path: 'a.go', line: 2, body: 'one more' }], audit: [] })) + '\n');
+          w.io.sessionRows = async () => [{ session_id: w.pr1().sessionId, project_path: w.wt, jsonl_path: jsonl, created_at: '2026-12-06 01:00:00' }];
+          assert.deepEqual(await S.handle(w.deps, 'POST', '/apply', { key: K }), { result: 'applied: 1 new comment' });
+          assert.equal(g.submits.length, 2, 'Apply publishes, as a run does');
+          assert.deepEqual(g.submits[1].comments.map((c) => L.ownText(c[1])), ['one more'], 'only the new comment: the published one is not posted again');
+          assert.ok(!g.submits[1].input.body, 'the summary already published is not posted again');
+          assert.deepEqual([w.pr1().published, w.pr1().statusDetail], [true, 'applied from session; published']);
         }],
         ['publish: an existing draft is not published when the plugin loads, polls or ranks', async () => {
           const { w, g } = mk({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min,

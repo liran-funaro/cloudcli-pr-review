@@ -226,8 +226,19 @@ export const withContext = (body, context = '') => {
   const their = stripContext(body);
   return context.trim() ? `${their}\n\n${CONTEXT_MARK}\n\n${context.trim()}` : their;
 };
-// A comment's own text: no bot mark, and no AI-added context. Origins are told, and the agent shown, by this.
-export const ownText = (body) => stripContext(stripMark(body));
+// The agent's name for a comment it wrote, hidden at its foot, so a block that repeats the comment amends it
+// instead of posting it again (PR 1001), even after it is published.
+export const KEY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const KEY_TAG = /(?:\r?\n)*<!-- pr-review:([A-Za-z0-9_.-]{1,64}) -->[ \t]*$/;
+export const keyOf = (body) => KEY_TAG.exec(body ?? '')?.[1] ?? null;
+const stripKey = (body) => body.replace(KEY_TAG, '');
+export const withKey = (body, key) => `${stripKey(body).trimEnd()}\n\n<!-- pr-review:${key} -->`;
+// A comment's own text: no bot mark, no key and no AI-added context. Origins are told, and the agent shown, by this.
+export const ownText = (body) => stripContext(stripMark(stripKey(body)));
+// The user's published comments that carry a key, the draft's own aside (`draftIds`): what a key in a block may amend.
+export const publishedKeys = (threads, me, draftIds = new Set()) => threads.flatMap((t) => t.comments.nodes
+  .filter((c) => c.author?.login === me && !draftIds.has(c.id) && keyOf(c.body))
+  .map((c) => ({ id: c.id, key: keyOf(c.body), threadId: t.id, body: ownText(c.body) })));
 // The published review's body: the disclosure and the agent's PR summary, when it wrote one, then any body the user
 // started by hand. With neither it is empty: the marked comments and replies say it all.
 export const reviewBody = (summary, their = '', name) => {
@@ -256,7 +267,7 @@ export function tagOrigins(live, posted) {
   const raw = new Map((live?.comments ?? []).map((c) => [c.id, c.body]));
   return {
     body: live?.body ?? '',
-    comments: now.map((c) => ({ ...c, origin: origin(c), marked: hasMark(raw.get(c.id)) })),
+    comments: now.map((c) => ({ ...c, origin: origin(c), marked: hasMark(raw.get(c.id)), ...(keyOf(raw.get(c.id)) ? { key: keyOf(raw.get(c.id)) } : {}) })),
     // A draft the plugin last wrote before it marked at write time: its agent comments carry no mark yet.
     legacy: !posted?.marked,
     deleted: (posted?.comments ?? []).filter((c) => !liveIds.has(c.id)),
@@ -275,14 +286,15 @@ export function markAgentText(plan, tagged, name) {
   const edited = new Set(plan.edits.map((x) => x.id));
   const ai = new Map(tagged.comments.filter((c) => c.origin !== 'user-added' && !gone.has(c.id)).map((c) => [c.id, c]));
   const keep = (c) => tagged.legacy || c.marked; // a mark the user did not take off
+  const keyed = (x) => (x.key ? { ...x, body: withKey(x.body, x.key) } : x);
   const edits = plan.edits.map((x) => {
     const c = ai.get(x.id);
-    return c && (c.origin === 'agent' || keep(c)) ? { ...x, body: withMark(x.body, c.origin, name) } : x;
+    return keyed(x.published ? { ...x, body: agent(x.body) } : c && (c.origin === 'agent' || keep(c)) ? { ...x, body: withMark(x.body, c.origin, name) } : x);
   });
   const backfill = !tagged.legacy ? [] : [...ai.values()].filter((c) => !c.marked && !edited.has(c.id))
     .map((c) => ({ id: c.id, body: withMark(tagged.withContext?.[c.id] ?? c.body, c.origin, name) }));
   return { ...plan, edits: [...edits, ...backfill],
-    threads: plan.threads.map((t) => ({ ...t, body: agent(t.body) })), replies: plan.replies.map((r) => ({ ...r, body: agent(r.body) })) };
+    threads: plan.threads.map((t) => keyed({ ...t, body: agent(t.body) })), replies: plan.replies.map((r) => keyed({ ...r, body: agent(r.body) })) };
 }
 
 export function extractReviewBlock(text) {
@@ -392,6 +404,7 @@ function shapeErrors(d, saved) {
     const at = `comments[${i}]`;
     if (!isObj(e)) return errs.push(`${at} must be an object`);
     if ('id' in e && 'replyTo' in e) return errs.push(`${at} has both "id" and "replyTo"`);
+    if (e.key !== undefined && !(typeof e.key === 'string' && KEY.test(e.key))) errs.push(`${at}.key must be a short name: letters, digits, "-", "_" and ".", up to 64`);
     if ('id' in e) {
       if (typeof e.id !== 'string') errs.push(`${at}.id must be a string`);
       if (e.body !== undefined && typeof e.body !== 'string') errs.push(`${at}.body must be a string`);
@@ -472,7 +485,7 @@ const TAKES = ['change', 'no-change'];
 
 // `loop` (loop mode: The user's own PR with a fixer): `externalIds`, the external comments the reviewer may judge, and
 // `externalThreads`, the external reviewers' threads, which it never replies to itself.
-export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [], loop = null } = {}) {
+export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [], loop = null, published = [] } = {}) {
   const shape = shapeErrors(desired, saved);
   if (shape.length) return { ok: false, errors: shape };
   const errors = [];
@@ -486,8 +499,32 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
   const hunkOf = (path, side, line) => anchors.get(path)?.[side]?.get(line);
   const change = (c, action, reason, after) =>
     plan.userChanges.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, action, reason, before: c.body, after });
+  // An edit of a draft comment, keeping its key; one of the user's needs a reason.
+  const amend = (c, body, reason, key) => {
+    if (body === undefined || body === c.body) return;
+    const k = c.origin !== 'user-added' && (key ?? c.key) ? { key: key ?? c.key } : {};
+    if (c.origin === 'agent') { plan.edits.push({ id: c.id, body, ...k }); return; }
+    if (!nonEmpty(reason)) { errors.push(`editing ${c.origin} comment ${c.id} needs a reason`); return; }
+    touched.add(c.id);
+    plan.edits.push({ id: c.id, body, ...k });
+    change(c, 'edited', reason, body);
+  };
+  // A new thread or reply with a key the user's comments already carry is not posted again: a published one is
+  // edited in place when its text changed, a draft one amended when it is still where it was (else it moves here).
+  const byKey = new Map([...published.map((p) => [p.key, { ...p, published: true }]), ...tagged.comments.filter((c) => c.key).map((c) => [c.key, c])]);
+  const keys = new Set();
+  const add = (list, x, key, reason, same) => {
+    const c = key && byKey.get(key);
+    if (c?.published) { if (x.body !== c.body) plan.edits.push({ id: c.id, body: x.body, key, published: true }); return; }
+    if (c && same(c)) { if (once(c.id)) { kept.add(c.id); amend(c, x.body, reason, key); } return; }
+    list.push(key ? { ...x, key } : x);
+  };
 
   for (const [i, e] of desired.comments.entries()) {
+    if (e.key !== undefined) {
+      if (keys.has(e.key)) { errors.push(`comments[${i}]: key ${e.key} appears more than once; give each comment its own`); continue; }
+      keys.add(e.key);
+    }
     if ('id' in e) {
       if (!once(e.id)) continue;
       const c = byId.get(e.id);
@@ -501,15 +538,10 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
         plan.edits.push({ id: c.id, body: e.body ?? c.body, line: e.line, side, startLine: range ? e.start_line : null, startSide: range ? side : null });
         continue;
       }
-      if (e.body === undefined || e.body === c.body) continue;
-      if (c.origin === 'agent') { plan.edits.push({ id: c.id, body: e.body }); continue; }
-      if (!nonEmpty(e.reason)) { errors.push(`editing ${c.origin} comment ${c.id} needs a reason`); continue; }
-      touched.add(c.id);
-      plan.edits.push({ id: c.id, body: e.body });
-      change(c, 'edited', e.reason, e.body);
+      amend(c, e.body, e.reason, e.key);
     } else if ('replyTo' in e) {
       if (loop?.externalThreads.has(e.replyTo)) errors.push(`replyTo ${e.replyTo} is an external reviewer's thread: in loop mode, put your take in "external"`);
-      else if (threadIds.has(e.replyTo)) plan.replies.push({ threadId: e.replyTo, body: e.body });
+      else if (threadIds.has(e.replyTo)) add(plan.replies, { threadId: e.replyTo, body: e.body }, e.key, e.reason, (c) => c.threadId === e.replyTo);
       else errors.push(`unknown thread ${e.replyTo}`);
     } else {
       // ponytail: a file with no hunk (binary, or renamed unchanged) can't take a comment; list such files from the diff if one needs it.
@@ -517,7 +549,9 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
         errors.push(`comments[${i}]: ${e.path} is not in diff.patch; put it on the most relevant file in the diff, on a line or as a file-level comment ("path" with no "line")`);
         continue;
       }
-      const file = (body) => plan.threads.push({ path: e.path, subjectType: 'FILE', body });
+      const thread = (t) => add(plan.threads, t, e.key, e.reason,
+        (c) => c.path === t.path && (c.line ?? null) === (t.line ?? null) && (c.subjectType === 'FILE') === (t.subjectType === 'FILE'));
+      const file = (body) => thread({ path: e.path, subjectType: 'FILE', body });
       if (e.line == null) { file(e.body); continue; }
       const side = e.side ?? 'RIGHT';
       const h = hunkOf(e.path, side, e.line);
@@ -530,7 +564,7 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       // A range GitHub would reject (backwards, across sides or across hunks) becomes a one-line comment.
       const range = e.start_line != null && e.start_line < e.line && (e.start_side ?? side) === side
         && hunkOf(e.path, side, e.start_line) === h;
-      plan.threads.push({ path: e.path, line: e.line, side, body: e.body, startLine: range ? e.start_line : null, startSide: range ? side : null });
+      thread({ path: e.path, line: e.line, side, body: e.body, startLine: range ? e.start_line : null, startSide: range ? side : null });
     }
   }
 

@@ -764,8 +764,15 @@ AI-written message clearly marked as from a bot.
 - **When.** At the end of a run that wrote the draft (step 6), the plugin
   submits the pending review with `submitPullRequestReview(input:
   {pullRequestReviewId, event: COMMENT, body})`. Never `APPROVE` or
-  `REQUEST_CHANGES`. Apply from session doesn't publish; the row's Publish
-  does.
+  `REQUEST_CHANGES`. Apply from session publishes the same way, held by the
+  same rules.
+- **Keys.** Each new comment and reply in a block carries a `key`, which the
+  plugin hides at its foot as `<!-- pr-review:<key> -->`. A block entry whose
+  key one of the user's published comments carries edits that comment in place
+  when its text changed and is dropped when it did not; one a draft comment
+  carries amends it, or replaces it when it moved. A PR summary equal to the
+  last published one (`published-summary.md`) is not posted again. So a
+  block repeated after a publish (PR 1001) posts only what is new.
 - **Nothing to publish.** No pending review, or one with no comments and an
   empty PR summary: nothing is submitted, so no empty review is posted.
 - **The hold.** A read-only run (mode `default`, an untrusted author)
@@ -1004,8 +1011,7 @@ order, newest end first. Each row shows:
   each as `path:line: why`, and then "In your pending review", when
   `pending` (the open draft as posted.json holds it: `[{path, line, who,
   text}]`, `who` `you` or `agent`, `text` its first line without marks) has
-  any. Apply from session, which never publishes, ends its detail with
-  `not published: press Publish` when the draft holds something. "For you" shows the brief read-only ("No
+  any. Apply from session publishes, and holds, as a run does. "For you" shows the brief read-only ("No
   brief yet" for a review from before it). "For the PR" shows the PR summary
   with a "Copy" button (it selects the text instead when the clipboard isn't
   available) that copies the PR summary only, saying it is posted as the
@@ -1101,7 +1107,7 @@ every 30 s. Four buttons act:
   which the agent never saw. A failed check returns its errors and leaves the
   entry as it was. On success `lastReviewedSha` and `lastEventAt` become the
   current head and events, `answer.json` is saved marked `applied` (so a run
-  never reapplies it), and the status detail is "applied from session". The
+  never reapplies it), then it publishes as a run does (step 6), and the status detail is "applied from session" with the publish outcome. The
   reply says what was applied, for example "applied: 2 new comments, 1 edit,
   summary updated, brief updated".
 

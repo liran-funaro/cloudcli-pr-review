@@ -81,7 +81,7 @@ summaries are kept in the plugin's record (`brief.md` and `summary.md`).
 
 The chevron left of a PR's row opens them, one PR at a time. A pending-review row's detail always
 says why it is not published: `held: …`, `publish failed: …`, `not published: press Publish`
-(something waits in the draft, as after Apply from session, which never publishes), `a draft of
+(something waits in the draft), `a draft of
 yours is open on GitHub`, or `nothing published yet: no review of yours on GitHub`. A run that
 leaves nothing to publish keeps a published PR published. The panel holds "Doubts on your
 comments" when the agent doubts any of yours (see [Publishing](#publishing)), as `path:line: why`,
@@ -202,7 +202,10 @@ through a run's own steps: a fresh read of the PR and the draft, the Claude-file
 [Safety](#safety)), the same checks against the draft, the secret scan, a backup and the change log.
 It writes nothing when the block is the one last applied, fails a check, or edits or removes a
 comment that changed since the agent's last view of the draft (comments carry no edit time, so it
-compares their text). It is off while the row is running, queued, merged, closed or skipped.
+compares their text). Then it publishes as a run does, held by the same rules. The agent names each
+comment with a hidden key, so a block that repeats a comment after a publish edits it in place, or
+leaves it alone if unchanged, instead of posting it again. It is off while the row is running, queued,
+merged, closed or skipped.
 
 The agent is asked only when something changed. Its last valid answer is kept in the PR's record
 (`answer.json`) until some of it lands on GitHub. So when a run fails after the agent answered (a

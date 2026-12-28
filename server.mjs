@@ -492,7 +492,9 @@ async function missingSkills(e, cfg, deps) {
 function check(block, c, io, seen) {
   if (!block) return { ok: false, errors: ['no ```json block at the end of the reply'] };
   const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''),
-    { saved: !!seen, previousBrief: io.readText(path.join(c.dir, 'brief.md'), ''), openFindings: c.openFindings, loop: c.loopOpts });
+    { saved: !!seen, previousBrief: io.readText(path.join(c.dir, 'brief.md'), ''), openFindings: c.openFindings, loop: c.loopOpts, published: c.published });
+  // A PR summary already published is not posted again with the next review.
+  if (v.ok && v.plan.summary.trim() && v.plan.summary.trim() === io.readText(path.join(c.dir, 'published-summary.md'), '').trim()) v.plan.summary = '';
   const stale = v.ok && seen ? L.staleEdits(block, seen, c.tagged) : [];
   return stale.length ? { ok: false, errors: stale } : { ...v, block };
 }
@@ -652,7 +654,9 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const loop = e.author === me && e.fixerSessionId ? await activeLoop(e, deps, me) : null;
   const external = loop ? await io.externalComments(e.repo, n, { me, ignoreAuthors: cfg.ignoreAuthors }) : [];
   const live = await io.pendingReview(e.repo, n, me);
-  const openFindings = L.openFindings(threads, me, new Set((live?.comments ?? []).map((x) => x.id)));
+  const draftIds = new Set((live?.comments ?? []).map((x) => x.id));
+  const openFindings = L.openFindings(threads, me, draftIds);
+  const published = L.publishedKeys(threads, me, draftIds);
   let posted = C.upgradePosted(io.readJson(path.join(dir, 'posted.json'), null));
   // Released from the old body bug with no posted.json: what wasn't in the draft before the plugin's first write is the agent's.
   if (!posted && live && e.rebuildPosted) posted = postedFrom(live, new Set((firstBackup(dir, io)?.comments ?? []).map((x) => x.id)));
@@ -677,7 +681,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // The labels the agent may pick, the priority ones aside (the plugin adds those from `priority`).
   const labels = choosable(await io.repoLabels(e.repo), deps);
   fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
-  return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree,
+  return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, published, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree,
     loop, loopOpts, external };
 }
 
@@ -949,6 +953,7 @@ async function publish(e, deps, p, secrets) {
     return { error: `publish failed: ${err.message}`.slice(0, 500) };
   }
   fs.rmSync(path.join(dir, 'posted.json'), { force: true });
+  fs.writeFileSync(path.join(dir, 'published-summary.md'), deps.io.readText(path.join(dir, 'summary.md'), ''));
   fs.writeFileSync(path.join(dir, 'summary.md'), '');
   const loop = fs.existsSync(loopPath(deps, e)) && readLoop(deps, e);
   if (loop && !loop.active) { // at a rest, the whole draft went out: its replies, and the summary's
@@ -1537,9 +1542,9 @@ async function applyFromSession(deps, key) {
     Object.assign(e, { answeredSha: c.head, answeredEventAt: c.lastEventAt });
     const userChanges = await write(e, c, v, deps, me, answerFile);
     io.writeJsonAtomic(answerFile, { block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now(), applied: true });
-    const waits = pendingOf(e, deps).length || io.readText(path.join(c.dir, 'summary.md'), '').trim() ? ['not published: press Publish'] : []; // Apply never publishes
-    Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details, ...waits].join('; '), lastReviewedSha: c.head,
-      lastEventAt: c.lastEventAt, lastRunUserChanges: userChanges, needsRun: false, reasons: [], published: false });
+    const pub = await publishAfterRun(e, cfg, deps, me, await secretsFor(cfg, deps), run); // held as a run's would be
+    Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details].join('; '), lastReviewedSha: c.head,
+      lastEventAt: c.lastEventAt, lastRunUserChanges: userChanges, needsRun: false, reasons: [], ...pub }); // `published` stands when nothing was left to publish
     return { result: applied(v.plan, had) };
   } catch (err) {
     if (!(err instanceof Outcome)) {
