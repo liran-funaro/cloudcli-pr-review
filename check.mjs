@@ -31,6 +31,7 @@ const tests = [
   ...(() => {
     // Failed checks (checks.mjs): the issue counter, the issue list, log trimming, and the CI record.
     const T = now;
+    const job = (o) => ({ runId: 9, attempt: 1, jobId: 100, name: 'IT', workflow: 'CI', status: 'completed', conclusion: 'failure', completedAt: T, failedStep: 'Run make test', url: 'u', ...o });
     return [
       ['counter: the first occurrence appends a marked block, and the text above is kept', () => {
         const line = CK.occurrenceLine({ at: Date.parse('2026-12-28T10:07:25Z'), pr: 1001, url: 'https://github.com/O/r/actions/runs/52266999900/job/161648050853', runId: 52266999900, job: 'Integration Tests (yugabyte)' });
@@ -59,6 +60,74 @@ const tests = [
         assert.equal(t.split('\n').length, CK.LOG_LINES);
         assert.match(t, /^line 250\n/);
         assert.ok(CK.trimLog('x'.repeat(50000)).length <= CK.LOG_BYTES);
+      }],
+      ['ci: checks needs one entry per failed job, valid verdicts, and issues only where they belong', () => {
+        const ctx = { jobs: [job()], issues: new Set([781]), mustFlaky: new Set() };
+        assert.match(CK.checksErrors(undefined, ctx).join(), /"checks" is required/);
+        assert.match(CK.checksErrors([], ctx).join(), /job 100 has no entry/);
+        assert.match(CK.checksErrors([{ job: 5, verdict: 'real', why: 'x' }], ctx).join(), /unknown job 5/);
+        assert.match(CK.checksErrors([{ job: 100, verdict: 'odd', why: 'x' }], ctx).join(), /verdict/);
+        assert.match(CK.checksErrors([{ job: 100, verdict: 'flaky-test', why: 'x' }], ctx).join(), /needs "issue"/);
+        assert.match(CK.checksErrors([{ job: 100, verdict: 'flaky-env', why: 'x', issue: 781 }], ctx).join(), /"issue" only on flaky-test and test-bug/);
+        assert.match(CK.checksErrors([{ job: 100, verdict: 'flaky-test', why: 'x', issue: 9 }], ctx).join(), /#9 is not in flaky-issues\.md/);
+        assert.deepEqual(CK.checksErrors([{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }], ctx), []);
+        assert.match(CK.checksErrors([{ job: 100, verdict: 'test-bug', why: 'x', issue: 781 }], { ...ctx, mustFlaky: new Set([100]) }).join(), /a re-run passed: judge it flaky-test/);
+      }],
+      ['ci: an old failure is judged on sight and never triaged', () => {
+        const r = CK.toJudge(CK.emptyCi('h1'), [job({ completedAt: T - CK.OLD_MS - 1 }), job({ runId: 8, jobId: 101 })], T);
+        assert.deepEqual([r.jobs.map((j) => j.jobId), Object.keys(r.ci.judged)], [[101], ['9/IT#1']]);
+      }],
+      ['ci: flaky re-runs at most twice per head; a pass files the issue', () => {
+        const issue = { title: '[flaky test] TestA: x', body: 'b', labels: [] };
+        let r = CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue }], [job()], T);
+        assert.deepEqual([r.reruns, r.files, r.ci.reruns['9/IT'], r.ci.pending.length], [[100], [], 1, 1]);
+        r = CK.followUp(r.ci, [job({ attempt: 2, jobId: 200 })], T);
+        assert.deepEqual([r.reruns, r.ci.reruns['9/IT']], [[200], 2], 'failed again: the second re-run');
+        r = CK.followUp(r.ci, [job({ attempt: 3, jobId: 300 })], T);
+        assert.deepEqual([r.reruns, r.files, r.ci.ask['9/IT']], [[], [], 'reruns-failed'], 'cap spent: the agent is asked, no issue');
+        assert.deepEqual(CK.toJudge(r.ci, [job({ attempt: 3, jobId: 300 })], T).jobs.map((j) => j.jobId), [300]);
+        const pass = CK.followUp(CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }], [job()], T).ci,
+          [job({ attempt: 2, jobId: 200, conclusion: 'success' })], T);
+        assert.deepEqual([pass.files.map((f) => [f.test, f.issue]), pass.ci.pending], [[['TestA', 781]], []]);
+      }],
+      ['ci: a re-run\'s new job id is the same job', () => {
+        const r = CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }], [job()], T);
+        assert.equal(CK.followUp(r.ci, [job({ attempt: 2, jobId: 999, conclusion: 'success' })], T).files.length, 1);
+      }],
+      ['ci: a test bug is filed when its re-runs fail, and turns flaky when one passes', () => {
+        const bug = [{ job: 100, verdict: 'test-bug', test: 'TestOld', why: 'x', issue: 781 }];
+        let r = CK.record(CK.emptyCi('h1'), bug, [job()], T);
+        r = CK.followUp(r.ci, [job({ attempt: 2, jobId: 200 })], T);
+        r = CK.followUp(r.ci, [job({ attempt: 3, jobId: 300 })], T);
+        assert.deepEqual(r.files.map((f) => [f.verdict, f.issue]), [['test-bug', 781]]);
+        const passed = CK.followUp(CK.record(CK.emptyCi('h1'), bug, [job()], T).ci, [job({ attempt: 2, jobId: 200, conclusion: 'success' })], T);
+        assert.deepEqual([passed.files, passed.ci.ask['9/IT']], [[], 'rerun-passed']);
+        const again = CK.record(passed.ci, [{ job: 200, verdict: 'flaky-test', test: 'TestOld', why: 'passed on re-run', issue: 781 }], [job({ attempt: 2, jobId: 200, conclusion: 'success' })], T);
+        assert.deepEqual([again.reruns, again.files.map((f) => f.verdict)], [[], ['flaky-test']], 'filed at once: the passing re-run is on record');
+      }],
+      ['ci: a real failure in a job stops its re-run; its flaky tests get no issue', () => {
+        const r = CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'real', test: 'TestP', why: 'x' }, { job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }], [job()], T);
+        assert.deepEqual([r.reruns, r.files, r.ci.pending], [[], [], []]);
+      }],
+      ['ci: an environment failure re-runs on a backoff, with no cap, until it fails another way', () => {
+        let r = CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'flaky-env', why: 'rate limit' }], [job({ failedStep: 'Pull image' })], T);
+        assert.deepEqual([r.reruns, r.ci.env['9/IT'].nextAt], [[], T + 5 * min]);
+        assert.deepEqual(CK.followUp(r.ci, [job({ failedStep: 'Pull image' })], T + 4 * min).reruns, [], 'not yet');
+        r = CK.followUp(r.ci, [job({ failedStep: 'Pull image' })], T + 5 * min);
+        assert.deepEqual([r.reruns, r.ci.env['9/IT'].nextAt], [[100], T + 20 * min]);
+        for (let k = 0; k < 6; k++) r = CK.followUp(r.ci, [job({ attempt: k + 2, jobId: 200 + k, failedStep: 'Pull image' })], r.ci.env['9/IT'].nextAt);
+        const before = r.ci.env['9/IT'].nextAt;
+        r = CK.followUp(r.ci, [job({ attempt: 8, jobId: 800, failedStep: 'Pull image' })], before);
+        assert.deepEqual([r.reruns, r.ci.env['9/IT'].nextAt - before], [[800], 180 * min], 'still going, every 3 hours');
+        assert.equal(r.ci.reruns['9/IT'] ?? 0, 0, 'not against the cap');
+        const other = CK.followUp(r.ci, [job({ attempt: 9, jobId: 900, failedStep: 'Run make test' })], T + 99 * 60 * min);
+        assert.deepEqual([other.reruns, other.ci.env['9/IT'], other.ci.ask['9/IT']], [[], undefined, 'env-changed']);
+      }],
+      ['ci: a re-run that has not started yet is waited for, not re-run again', () => {
+        const r = CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }], [job()], T);
+        const same = CK.followUp(r.ci, [job()], T + min);
+        assert.deepEqual([same.reruns, same.ci.reruns['9/IT'], same.ci.pending.length], [[], 1, 1]);
+        assert.deepEqual(CK.followUp(r.ci, [job({ attempt: 2, jobId: 200, status: 'in_progress', conclusion: null })], T).reruns, [], 'still running');
       }],
     ];
   })(),
