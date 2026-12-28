@@ -36,6 +36,7 @@ export const occurrenceLine = ({ at, pr, url, runId, job }) => `- ${new Date(at)
 
 // The issue's body with one more occurrence in the plugin's block, which is rewritten in place (or appended):
 // everything outside it stays as it was.
+export const counted = (body) => (BLOCK.exec(String(body ?? ''))?.[0] ?? '').split('\n').filter((l) => l.startsWith('- ')).length;
 export function withCounter(body, line, kind) {
   const text = String(body ?? '');
   const old = BLOCK.exec(text)?.[0] ?? '';

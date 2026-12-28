@@ -1921,6 +1921,14 @@ for (const [name, fn] of tests) {
       reviewThreads: async () => [],
       waitingRuns: async () => [],
       approveRun: async (repo, id) => { log('approveRun', [repo, id]); },
+      headJobs: async () => [],
+      jobLog: async () => '',
+      rerunJob: async (repo, id) => { log('rerunJob', [repo, id]); },
+      otherFailures: async () => [],
+      trackedIssues: async () => [],
+      getIssue: async (repo, n) => { log('getIssue', [repo, n]); return { number: n, state: 'OPEN', body: '' }; },
+      createIssue: async (repo, x) => { log('createIssue', [repo, x]); return 1010; },
+      updateIssue: async (repo, n, x) => { log('updateIssue', [repo, n, x]); },
       defaultBranch: async () => 'main',
       refCopy: async (dir, repo) => { log('refCopy', [dir, repo]); return 'c0ffee1234'; },
       pendingReview: async () => null,
@@ -4543,6 +4551,47 @@ for (const [name, fn] of tests) {
           assert.ok(!g.submits[1].input.body, 'the summary already published is not posted again');
           assert.deepEqual([w.pr1().published, w.pr1().statusDetail], [true, 'applied from session; published']);
         }],
+        ...(() => {
+          // A failed Actions job at the head: the review run shows it to the agent, which must judge it.
+          const j = { runId: 9, attempt: 1, jobId: 100, name: 'IT', workflow: 'CI', status: 'completed', conclusion: 'failure', completedAt: T, failedStep: 'Run make test', url: 'https://github.com/O/r/actions/runs/9/job/100' };
+          const flaky = [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'timing', issue: 781 }];
+          const run = async (replies, io = {}) => {
+            const w = world({ replies, io: { diff: async () => patch, headJobs: async () => [j], jobLog: async () => '2026-12-28T10:07:25.1Z --- FAIL: TestA',
+              trackedIssues: async () => [{ number: 781, state: 'OPEN', title: '[flaky test] TestA: x', labels: ['flaky-test'], body: 'b' }], ...io } });
+            w.deps.config.skills = { default: [] };
+            await S.runOne(K, w.deps);
+            return w;
+          };
+          const md = (w, f) => fs.readFileSync(path.join(w.ctx, f), 'utf8');
+          return [
+            ['ci run: a failed job is in checks.md and the block must judge it; a flaky one is re-run', async () => {
+              const w = await run([block({ body: '', comments: [] }), block({ body: '', comments: [], checks: flaky })]);
+              assert.match(md(w, 'checks.md'), /## CI \/ IT \(job 100, run 9, attempt 1\)/);
+              assert.match(md(w, 'checks.md'), /--- FAIL: TestA/);
+              assert.match(md(w, 'flaky-issues.md'), /#781/);
+              assert.match(md(w, 'pr.md'), /Checks failed at this head: read checks\.md/);
+              assert.match(w.calls.runAgent[1].message, /"checks" is required/, 'a block that does not judge it is sent back');
+              assert.deepEqual(w.calls.rerunJob, [[REPO, 100]]);
+              assert.deepEqual([w.pr1().ci.reruns['9/IT'], w.pr1().ci.pending.length, w.pr1().ci.head], [1, 1, 'h1']);
+              assert.match(w.pr1().statusDetail, /re-ran IT \(1 of 2\)/);
+            }],
+            ['ci run: an unreadable log is said so', async () => {
+              const w = await run([block({ body: '', comments: [], checks: flaky })], { jobLog: async () => { throw new Error('HTTP 410'); } });
+              assert.match(md(w, 'checks.md'), /The log could not be read: HTTP 410/);
+              assert.equal(w.pr1().status, 'reviewed');
+            }],
+            ['ci run: a real failure is a comment, and nothing is re-run', async () => {
+              const w = await run([block({ body: '', comments: [{ key: 'parse-panics', path: 'a.go', line: 2, body: 'TestP fails: parse() panics' }], checks: [{ job: 100, verdict: 'real', test: 'TestP', why: 'x' }] })]);
+              assert.equal(w.calls.rerunJob, undefined);
+              assert.equal(w.pr1().ci?.judged['9/IT#1'], true, 'judged: the next poll does not ask again');
+              assert.deepEqual(w.calls.applyPlan[0].plan.threads.map((t) => L.ownText(t.body)), ['TestP fails: parse() panics']);
+            }],
+            ['ci run: no failed job, no checks files and no "checks" needed', async () => {
+              const w = await run([block({ body: '', comments: [] })], { headJobs: async () => [{ ...j, conclusion: 'success' }] });
+              assert.deepEqual([fs.existsSync(path.join(w.ctx, 'checks.md')), w.calls.runAgent.length, w.pr1().status], [false, 1, 'reviewed']);
+            }],
+          ];
+        })(),
         ['ci: runs waiting for approval are approved when the reviewer says they may run, and only then', async () => {
           const go = async (b, files = ['src/a.go']) => {
             const w = world({ replies: [block({ body: '', comments: [], ...b })], io: { waitingRuns: async (repo, sha) => (sha === 'h1' ? [11, 12] : []), changedFiles: async () => files } });

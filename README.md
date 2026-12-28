@@ -327,6 +327,15 @@ The PR is untrusted input, so:
   `ciWhy`), and the plugin approves the runs when it says yes; the row's detail says which. A
   PR that changes `.github/workflows/` or `.github/actions/` is never approved by the plugin:
   approve its runs on GitHub yourself.
+- **Failed checks are the reviewer's to judge.** When a GitHub Actions job fails at the PR's
+  head, the next review gets its log (as data) and the repo's flaky-test issues, and judges each
+  failing test: `real` (a review comment on the line at fault, and no re-run), `flaky-test`,
+  `flaky-env` (the runner, network or an outside service) or `test-bug` (broken on the base).
+  The plugin re-runs a flaky test or a test bug up to twice at a head, and a flaky environment
+  with a backoff (5, 15, 45, then every 180 minutes). When a re-run passes, the plugin files the
+  occurrence: it opens a marked issue, or counts it on the existing one (reopening it if closed),
+  in a visible counter it alone rewrites. A test bug whose re-runs both fail is filed as a test
+  bug; one whose re-run passes is flaky. The row's detail says what it re-ran and filed.
 - **Auto mode only for trusted authors.** A PR whose `author_association` is in
   `trustedAssociations` runs in `auto` (it can build and test); any other runs in `default`, where
   only reads and your own allow rules run. The worktree's `.claude/settings.local.json` then also
