@@ -1079,6 +1079,7 @@ if (domAt >= 0) {
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Acme/app#${20 + i}`, repo: 'Acme/app',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         userChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Acme/app/pull/${20 + i}`, summary: '',
+        ...(i < 2 ? { mergeState: 'UNSTABLE', checksState: ['PENDING', 'FAILURE'][i] } : {}),
         endedAt: /^(merged|closed)$/.test(st) ? Date.now() - (i + 1) * 3600000 : null, removeAt: /^(merged|closed)$/.test(st) ? Date.now() + 4.5 * 86400000 : null,
         ...[{ priority: 'P2', priorityWhy: 'normal', publishable: true }, { priority: 'P1', priorityWhy: 'a bug' }, {}, { priority: 'P0', priorityWhy: evil }, { publishable: true }, { priority: 'P0', priorityWhy: 'was urgent' }][i] })),
       { key: 'Acme/empty#40', repo: 'Acme/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
@@ -1213,6 +1214,8 @@ if (domAt >= 0) {
   const ci = rowOf(933).querySelector('.pill.merge');
   assert.deepEqual([ci.textContent, ci.title], ['checks need approval', 'CI runs wait for a maintainer\'s approval: the reviewer decides on its next run'],
     'runs waiting for approval are not called failing');
+  assert.deepEqual([20, 21].map((n) => rowOf(n).querySelector('.pill.merge').textContent), ['checks running', 'checks failing'],
+    'UNSTABLE while checks still run is not failing');
   assert.match(shadow.querySelector('style').textContent, /\.pill\.conflict \{ color: #ff7b72; \}/);
   assert.deepEqual(pills(7), ['P1', 'Approved', 'auto', 'failed'], 'the priority pill comes first, right after the title');
   for (const [n, cls, why] of [[23, 'p0', evil], [7, 'p1', 'a race'], [20, 'p2', 'normal'], [31, 'p3', 'nits only'], [25, 'p0', 'was urgent']]) {
@@ -1934,6 +1937,9 @@ for (const [name, fn] of tests) {
       open[0] = mkPr(1, { mergeState: 'CLEAN' });
       await S.pollOnce(w.deps);
       assert.equal(w.pr1().mergeState, 'CLEAN', 'a rebase clears it');
+      open[0] = mkPr(1, { mergeState: 'UNSTABLE', checksState: 'PENDING' });
+      await S.pollOnce(w.deps);
+      assert.equal((await S.handle(w.deps, 'GET', '/status')).prs.find((p) => p.number === 1).checksState, 'PENDING', 'the checks\' state is stored and shown');
       open[0] = mkPr(1, { checksWaiting: true });
       await S.pollOnce(w.deps);
       assert.equal((await S.handle(w.deps, 'GET', '/status')).prs.find((p) => p.number === 1).checksWaiting, true, 'CI runs waiting for approval are stored and shown');
@@ -4568,6 +4574,7 @@ if (process.argv.includes('--live')) {
       for (const v of d.values()) {
         assert.ok([null, 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(v.decision), String(v.decision));
         assert.ok(['BEHIND', 'BLOCKED', 'CLEAN', 'DIRTY', 'DRAFT', 'HAS_HOOKS', 'UNKNOWN', 'UNSTABLE'].includes(v.mergeState), String(v.mergeState));
+        assert.ok([null, 'ERROR', 'EXPECTED', 'FAILURE', 'PENDING', 'SUCCESS'].includes(v.checksState), String(v.checksState));
         assert.equal(typeof v.myPending, 'boolean');
         assert.ok(v.mySubmittedAt === null || Number.isFinite(v.mySubmittedAt), String(v.mySubmittedAt));
       }

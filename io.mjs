@@ -72,7 +72,7 @@ const DECISIONS_Q = `query($owner:String!,$name:String!,$me:String!,$after:Strin
     pending:reviews(author:$me,states:PENDING,first:1){nodes{body comments{totalCount}}}
     submitted:reviews(author:$me,states:[COMMENTED,CHANGES_REQUESTED,APPROVED],last:1){nodes{submittedAt}}
     approved:reviews(author:$me,states:APPROVED,last:1){nodes{commit{oid}}}
-    commits(first:100){nodes{commit{oid}}} head:commits(last:1){nodes{commit{checkSuites(first:50){nodes{conclusion}}}}}}}}}`; // ponytail: a PR's first 100 commits, page them if a stack ever runs longer
+    commits(first:100){nodes{commit{oid}}} head:commits(last:1){nodes{commit{statusCheckRollup{state} checkSuites(first:50){nodes{conclusion}}}}}}}}}`; // ponytail: a PR's first 100 commits, page them if a stack ever runs longer
 
 // Read-only: each open PR's reviewDecision, and whether `login` has a pending review on it and when they
 // last submitted one (ms or null), and its mergeStateStatus, by number. REST carries neither; a pending review is visible to its author only.
@@ -86,7 +86,9 @@ export async function reviewDecisions(repo, login) {
       out.set(n.number, { decision: decisionOf(n.reviewDecision, n.latestReviews.nodes.map((r) => r.state)), myPending: draftOpen(n.pending.nodes), mySubmittedAt: at ? Date.parse(at) : null,
         myApprovedSha: n.approved.nodes[0]?.commit?.oid ?? null, mergeState: n.mergeStateStatus, commits: n.commits.nodes.map((c) => c.commit.oid),
         // Workflow runs GitHub holds for a maintainer's approval read as ACTION_REQUIRED, and make the rollup FAILURE.
-        checksWaiting: !!n.head.nodes[0]?.commit.checkSuites.nodes.some((s) => s.conclusion === 'ACTION_REQUIRED') });
+        checksWaiting: !!n.head.nodes[0]?.commit.checkSuites.nodes.some((s) => s.conclusion === 'ACTION_REQUIRED'),
+        // UNSTABLE is any check not passing, those still running included: the rollup tells them apart.
+        checksState: n.head.nodes[0]?.commit.statusCheckRollup?.state ?? null });
     }
     if (!p.pageInfo.hasNextPage) return out;
     after = p.pageInfo.endCursor;
@@ -103,7 +105,7 @@ export async function listOpenPRs(repo, login) {
       association: p.author_association, draft: p.draft, headSha: p.head.sha, headRef: p.head.ref, baseRef: p.base.ref, baseSha: p.base.sha,
       body: p.body ?? '', labels: (p.labels ?? []).map((l) => l.name), approved: d?.decision === 'APPROVED',
       myPending: !!d?.myPending, mySubmittedAt: d?.mySubmittedAt ?? null, myApprovedSha: d?.myApprovedSha ?? null,
-      mergeState: d?.mergeState ?? 'UNKNOWN', checksWaiting: !!d?.checksWaiting, commits: d?.commits ?? [], // oldest first
+      mergeState: d?.mergeState ?? 'UNKNOWN', checksWaiting: !!d?.checksWaiting, checksState: d?.checksState ?? null, commits: d?.commits ?? [], // oldest first
     };
   });
 }

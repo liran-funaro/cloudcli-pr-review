@@ -110,7 +110,8 @@ loop's) are in its **⋯** menu on the right, so they take no width; a click out
 it.
 
 The merge state is GitHub's: `needs rebase` (conflicts with the base), `behind base`, `checks
-failing` or `blocked`, and nothing when the PR is clean. GitHub works it out lazily, so a new or
+failing`, `checks running`, `checks need approval` (a new author's runs, held by GitHub) or
+`blocked`, and nothing when the PR is clean. GitHub works it out lazily, so a new or
 just-pushed PR shows its state from the next poll. A PR is approved when GitHub's review decision
 says so, or, on a repo whose rules require no review (where that decision is always empty), when a
 reviewer's latest review approves and none asks for changes (one read-only GraphQL query per repo

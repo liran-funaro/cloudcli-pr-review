@@ -200,6 +200,7 @@ export async function pollOnce(deps) {
       // GitHub computes mergeability lazily: UNKNOWN until a query asks, so the last known state stands until then.
       if (pr.mergeState && pr.mergeState !== 'UNKNOWN') e.mergeState = pr.mergeState;
       e.checksWaiting = !!pr.checksWaiting;
+      e.checksState = pr.checksState ?? null;
       if (L.TERMINAL.includes(e.status)) { // reopened (syncEnded below gives back what it put away)
         Object.assign(e, { status: e.lastReviewedSha ? 'reviewed' : 'new', statusDetail: '' });
         delete e.mergeChecked;
@@ -1636,7 +1637,7 @@ export function statusJson(deps) {
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
-      key: e.key, repo: e.repo, number: e.number, frozen: frozen(e, deps.config), title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, checksWaiting: !!e.checksWaiting, mode: e.mode,
+      key: e.key, repo: e.repo, number: e.number, frozen: frozen(e, deps.config), title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, checksWaiting: !!e.checksWaiting, checksState: e.checksState ?? null, mode: e.mode,
       association: e.association ?? null, authorBlocked: !!e.authorBlocked,
       publishable: e.status === 'reviewed' && !e.published && !idle(e, deps), // the stored status: a queued or ranking row shows Publish, off
       publishedAt: e.publishedAt ?? null,
