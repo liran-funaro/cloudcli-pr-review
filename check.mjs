@@ -11,6 +11,7 @@ import * as L from './logic.mjs';
 import * as C from './compat.mjs';
 import * as F from './fix.mjs';
 import * as LP from './loop.mjs';
+import * as CK from './checks.mjs';
 
 const min = 60000;
 const now = Date.parse('2026-12-06T12:00:00Z');
@@ -27,6 +28,40 @@ const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', need
 const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', effort: 'medium', effortWhy: 'one new idea', labels: [], brief: '### What it does\nfor the user' };
 
 const tests = [
+  ...(() => {
+    // Failed checks (checks.mjs): the issue counter, the issue list, log trimming, and the CI record.
+    const T = now;
+    return [
+      ['counter: the first occurrence appends a marked block, and the text above is kept', () => {
+        const line = CK.occurrenceLine({ at: Date.parse('2026-12-28T10:07:25Z'), pr: 1001, url: 'https://github.com/O/r/actions/runs/52266999900/job/161648050853', runId: 52266999900, job: 'Integration Tests (yugabyte)' });
+        assert.equal(line, '- 2026-12-28, #1001, [run 52266999900](https://github.com/O/r/actions/runs/52266999900/job/161648050853) (Integration Tests (yugabyte))');
+        assert.equal(CK.withCounter('Observed failure', line, 'flaky-test'),
+          `Observed failure\n\n${CK.COUNT_OPEN}\n<sub>🤖 AI-generated</sub>\n\n**Seen flaking: 1 time** (counted by the PR review plugin)\n${line}\n${CK.COUNT_CLOSE}`);
+      }],
+      ['counter: text outside the block, edited since, is kept', () => {
+        const one = CK.withCounter('A', '- l1', 'flaky-test');
+        const two = CK.withCounter(one.replace('A', 'A, edited') + '\n\nfooter by a person', '- l2', 'flaky-test');
+        assert.match(two, /^A, edited\n/);
+        assert.match(two, /\*\*Seen flaking: 2 times\*\*[^\n]*\n- l1\n- l2\n/);
+        assert.match(two, /footer by a person$/);
+        assert.equal(two.split(CK.COUNT_OPEN).length, 2, 'one block');
+        assert.match(CK.withCounter('B', '- l', 'test-bug'), /\*\*Seen failing: 1 time\*\*/);
+      }],
+      ['issues: tracked ones by title, label or the plugin\'s block; the list is data', () => {
+        const t = (o) => CK.isTrackedIssue({ title: 'x', labels: [], body: '', ...o });
+        assert.deepEqual([t({ title: '[flaky test] TestA: x' }), t({ title: '[Flaky-Test] TestB' }), t({ title: '[test bug] TestC' }), t({ labels: ['flaky-test'] }),
+          t({ body: `x ${CK.COUNT_OPEN}` }), t({ title: 'TestD is flaky' })], [true, true, true, true, true, false]);
+        assert.match(CK.issuesMd([{ number: 781, state: 'OPEN', title: '[flaky test] T', labels: ['flaky-test'], body: 'b'.repeat(900) }]), /### #781 \(OPEN\) \[flaky test\] T/);
+      }],
+      ['logs: timestamps and colours go, only the tail stays', () => {
+        const log = Array.from({ length: 400 }, (_, i) => `2026-12-28T10:07:25.1234567Z \u001b[31mline ${i}\u001b[0m`).join('\n');
+        const t = CK.trimLog(log);
+        assert.equal(t.split('\n').length, CK.LOG_LINES);
+        assert.match(t, /^line 250\n/);
+        assert.ok(CK.trimLog('x'.repeat(50000)).length <= CK.LOG_BYTES);
+      }],
+    ];
+  })(),
   ...(() => {
     // Keys (PR 1001): the agent names each comment it writes, the plugin hides the name in it, and a block that
     // repeats a comment by its key amends that comment, pending or published, instead of posting it again.
