@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { decisionOf, draftOpen, externalOf, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
+import { isTrackedIssue } from './checks.mjs';
 
 // Hide only the node:sqlite ExperimentalWarning.
 const emit = process.emitWarning;
@@ -114,6 +115,49 @@ export async function listOpenPRs(repo, login) {
 export const waitingRuns = async (repo, sha) => (await rest(`repos/${repo}/actions/runs?head_sha=${sha}&status=action_required&per_page=100`))
   .flatMap((p) => p.workflow_runs ?? []).map((r) => r.id);
 export const approveRun = (repo, id) => run('gh', ['api', '-X', 'POST', `repos/${repo}/actions/runs/${id}/approve`]);
+
+// ---- Failed checks: a head's Actions jobs, their logs and re-runs, and the repo's flaky-test issues
+
+// The latest attempt's jobs of every Actions run at `sha` (a re-run job gets a new id; checks.mjs keys it by run and name).
+export async function headJobs(repo, sha) {
+  const runs = (await rest(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`)).flatMap((p) => p.workflow_runs ?? []);
+  const out = [];
+  for (const r of runs) {
+    for (const j of (await rest(`repos/${repo}/actions/runs/${r.id}/jobs?per_page=100`)).flatMap((p) => p.jobs ?? [])) {
+      out.push({ runId: r.id, attempt: j.run_attempt, jobId: j.id, name: j.name, workflow: r.name, status: j.status, conclusion: j.conclusion,
+        completedAt: j.completed_at ? Date.parse(j.completed_at) : null, failedStep: (j.steps ?? []).find((x) => x.conclusion === 'failure')?.name ?? null, url: j.html_url });
+    }
+  }
+  return out;
+}
+export const jobLog = (repo, jobId) => run('gh', ['api', `repos/${repo}/actions/jobs/${jobId}/logs`]);
+export const rerunJob = (repo, jobId) => run('gh', ['api', '-X', 'POST', `repos/${repo}/actions/jobs/${jobId}/rerun`]);
+// Failed checks from other apps (DCO, Coveralls...) and commit statuses: listed for the agent, never re-run.
+export async function otherFailures(repo, sha) {
+  const [runs, status] = await Promise.all([rest(`repos/${repo}/commits/${sha}/check-runs?per_page=100`), rest(`repos/${repo}/commits/${sha}/status?per_page=100`)]);
+  return [...runs.flatMap((p) => p.check_runs ?? []).filter((c) => c.app?.slug !== 'github-actions' && ['failure', 'timed_out'].includes(c.conclusion))
+    .map((c) => ({ name: c.name, conclusion: c.conclusion })),
+  ...status.flatMap((p) => p.statuses ?? []).filter((x) => ['failure', 'error'].includes(x.state)).map((x) => ({ name: x.context, conclusion: x.state }))];
+}
+// The repo's flaky-test and test-bug issues, open and closed: two searches of 100, merged, kept when checks.mjs tracks them.
+export async function trackedIssues(repo) {
+  const found = new Map();
+  for (const q of [`repo:${repo} is:issue flaky`, `repo:${repo} is:issue "test bug"`]) {
+    for (const i of (await retry5xx(() => ghJson(['api', `search/issues?q=${encodeURIComponent(q)}&per_page=100`]))).items ?? []) {
+      found.set(i.number, { number: i.number, state: i.state.toUpperCase(), title: i.title, labels: i.labels.map((l) => l.name), body: i.body ?? '' });
+    }
+  }
+  return [...found.values()].filter(isTrackedIssue);
+}
+export async function getIssue(repo, n) {
+  const i = await ghJson(['api', `repos/${repo}/issues/${n}`]);
+  return { number: i.number, state: i.state.toUpperCase(), body: i.body ?? '' };
+}
+export const createIssue = async (repo, { title, body, labels = [] }) =>
+  JSON.parse(await run('gh', ['api', '-X', 'POST', `repos/${repo}/issues`, '--input', '-'], { input: JSON.stringify({ title, body, labels }) })).number;
+export const updateIssue = async (repo, n, fields) => {
+  await run('gh', ['api', '-X', 'PATCH', `repos/${repo}/issues/${n}`, '--input', '-'], { input: JSON.stringify(fields) });
+};
 
 // Read-only: whether a PR that left the open list was merged.
 export const prHead = async (repo, number) => (await run('gh', ['api', `repos/${repo}/pulls/${number}`, '--jq', '.head.sha'])).trim();

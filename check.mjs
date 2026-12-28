@@ -4671,6 +4671,18 @@ if (process.argv.includes('--live')) {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     }],
+    ['live: headJobs and trackedIssues read real shapes (read-only)', async () => {
+      const prs = await io.listOpenPRs(repo, me);
+      const jobs = prs.length ? await io.headJobs(repo, prs[0].headSha) : [];
+      for (const j of jobs) {
+        assert.ok(Number.isInteger(j.runId) && Number.isInteger(j.jobId) && Number.isInteger(j.attempt) && typeof j.name === 'string');
+        assert.ok(j.completedAt === null || Number.isFinite(j.completedAt));
+        assert.ok(j.failedStep === null || typeof j.failedStep === 'string');
+      }
+      const issues = await io.trackedIssues(repo);
+      assert.ok(issues.every((i) => Number.isInteger(i.number) && ['OPEN', 'CLOSED'].includes(i.state) && Array.isArray(i.labels)));
+      console.log(`  ${jobs.length} jobs at #${prs[0]?.number}, ${issues.length} tracked issues`);
+    }],
     ['live: reviewDecision, myPending and mySubmittedAt for open PRs (read-only GraphQL)', async () => {
       const d = await io.reviewDecisions(repo, me);
       const prs = await io.listOpenPRs(repo, me);
