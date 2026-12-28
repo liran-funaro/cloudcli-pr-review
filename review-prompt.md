@@ -121,6 +121,7 @@ End your reply with exactly one fenced `json` block that describes the **whole d
  "effort": "medium", "effortWhy": "...",
  "labels": ["bug", "vc"],
  "agentApproved": false,
+ "ciApproved": true, "ciWhy": "...",
  "brief": "...",
  "body": "...",
  "comments": [
@@ -153,6 +154,7 @@ The rules:
   `effortWhy` is one short sentence on what makes it that hard to review, for example "A new lock order across three goroutines". Include both every time, and judge them again when the PR changes.
 - `labels` lists every label in `labels.md` that fits this PR: its kind (a bug fix, a feature, docs, tests and so on) and each component or area it touches, as the descriptions define them. Use only names from `labels.md`, spelled exactly; never invent one, and never a priority label (the plugin adds that from `priority`). When the PR's first review is published, the plugin adds those the PR lacks; it never removes one, so a label already on the PR (`pr.md`) needs no listing. `[]` when none fits.
 - `agentApproved` is `true` when you would approve this PR as it stands at this head: nothing in your comments, or in the discussion, blocks merging (nits and suggestions only, or nothing), its tests cover the change, and nothing in it is left unverified that should be. Otherwise `false`. You never approve on GitHub, and neither does the plugin: `true` tells the user the PR is ready for their own review and approval, so say in `brief`'s "What I checked" what you verified. Judge it again on every run, and include it every time.
+- `ciApproved` and `ciWhy` only when `pr.md` says CI runs wait for a maintainer's approval, and then always: whether this PR's code may run on the repo's CI at this head, and one short sentence on why. The plugin approves the runs on `true`. You are asked again at every new head that has runs waiting.
 - `brief` is your summary for the user, and `body` the PR summary for the author (see "The format"). `brief` covers the whole review as it now stands, not only this run's changes, and is never written to GitHub. `body` covers only what is new since the last published review, and becomes the review body when the review is published. Each run replaces both, so always include both. `brief` is required; `body` is `""` when the author needs no summary.
 - An entry with an `id` and an unchanged body (or no `body`) keeps that comment. With a different body, it edits it. Editing a `user-*` comment requires a `reason`.
 - An entry with `path` and `line` is a new comment thread on that line. `line` is a line number in the file: on the `RIGHT` side (the default) the new file, on the `LEFT` side the old one. It should be a line that appears in `diff.patch`. For a range, add `start_line` (and `start_side`). A comment whose line is not in the diff goes on its file instead, starting "(line N)".

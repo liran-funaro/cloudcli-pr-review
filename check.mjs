@@ -73,6 +73,16 @@ const tests = [
         assert.deepEqual([moved.plan.threads.map((t) => [t.line, t.key]), moved.plan.deletes], [[[3, 'k1']], ['c1']]);
         assert.deepEqual(marked(val([{ id: 'c1', body: 'by id' }])).edits, [{ id: 'c1', body: A('by id', 'k1'), key: 'k1' }], 'an edit by id keeps its key');
       }],
+      ['ci: with runs waiting, a fresh block says whether CI may run, and why', () => {
+        const ci = (d, o = {}) => L.validateDesired({ ...PRIO, comments: [], audit: [], ...d }, L.tagOrigins(null, null), new Set(), anchors, '', { ci: true, ...o });
+        assert.match(ci({}).errors.join(), /"ciApproved" is required/);
+        assert.match(ci({ ciApproved: true }).errors.join(), /"ciWhy"/);
+        assert.match(ci({ ciApproved: 'yes', ciWhy: 'x' }).errors.join(), /"ciApproved" must be true or false/);
+        assert.equal(ci({ ciApproved: false, ciWhy: 'it adds a curl to the test setup' }).ok, true);
+        assert.equal(ci({ body: 's', comments: [] }, { saved: true }).ok, true, 'a block from the session need not say');
+        assert.equal(L.validateDesired({ ...PRIO, comments: [], audit: [] }, L.tagOrigins(null, null), new Set(), anchors).ok, true, 'no runs waiting: not asked');
+        assert.deepEqual(L.touchesCI(['src/a.go', '.github/workflows/ci.yml', '.github/actions/x/action.yml', '.github/CODEOWNERS']), ['.github/workflows/ci.yml', '.github/actions/x/action.yml']);
+      }],
       ['keys: a key used twice, on the same comment as its id, or not a short name, is refused', () => {
         assert.match(val([{ id: 'c1' }, { key: 'a', path: 'a.go', body: 'x' }, { key: 'a', path: 'a.go', body: 'y' }]).errors.join(), /key a appears more than once/);
         assert.match(val([{ id: 'c1' }, { key: 'k1', path: 'a.go', line: 4, body: 'x' }]).errors.join(), /c1 appears more than once/);
@@ -1057,7 +1067,7 @@ if (domAt >= 0) {
     lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Acme/app: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
       mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only', effort: 'easy', effortWhy: evil, summary: 'Please split it.', agentApproved: true, needsYou: true }),
-      { key: 'Acme/app#933', repo: 'Acme/app', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
+      { key: 'Acme/app#933', repo: 'Acme/app', number: 933, title: evil, author: 'arner', draft: false, mode: 'default', mergeState: 'UNSTABLE', checksWaiting: true,
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, userChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
         imported: true, prUrl: 'https://github.com/Acme/app/pull/933', summary: `Looks good.\n${evil}`, brief: `### What it does\n${evil}` },
       { key: 'Acme/app#7', repo: 'Acme/app', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
@@ -1200,6 +1210,9 @@ if (domAt >= 0) {
   assert.deepEqual([merge.textContent, merge.className, merge.title], ['needs rebase', 'pill merge conflict', 'Conflicts with the base branch: the author needs to rebase'],
     'a PR with conflicts says it needs a rebase');
   assert.equal(rowOf(7).querySelector('.pill.merge'), null, 'a PR with no known merge state shows nothing');
+  const ci = rowOf(933).querySelector('.pill.merge');
+  assert.deepEqual([ci.textContent, ci.title], ['checks need approval', 'CI runs wait for a maintainer\'s approval: the reviewer decides on its next run'],
+    'runs waiting for approval are not called failing');
   assert.match(shadow.querySelector('style').textContent, /\.pill\.conflict \{ color: #ff7b72; \}/);
   assert.deepEqual(pills(7), ['P1', 'Approved', 'auto', 'failed'], 'the priority pill comes first, right after the title');
   for (const [n, cls, why] of [[23, 'p0', evil], [7, 'p1', 'a race'], [20, 'p2', 'normal'], [31, 'p3', 'nits only'], [25, 'p0', 'was urgent']]) {
@@ -1799,6 +1812,8 @@ for (const [name, fn] of tests) {
       latestSubmittedReviewSha: async () => null,
       discussion: async () => '# Discussion\n',
       reviewThreads: async () => [],
+      waitingRuns: async () => [],
+      approveRun: async (repo, id) => { log('approveRun', [repo, id]); },
       defaultBranch: async () => 'main',
       refCopy: async (dir, repo) => { log('refCopy', [dir, repo]); return 'c0ffee1234'; },
       pendingReview: async () => null,
@@ -1919,6 +1934,12 @@ for (const [name, fn] of tests) {
       open[0] = mkPr(1, { mergeState: 'CLEAN' });
       await S.pollOnce(w.deps);
       assert.equal(w.pr1().mergeState, 'CLEAN', 'a rebase clears it');
+      open[0] = mkPr(1, { checksWaiting: true });
+      await S.pollOnce(w.deps);
+      assert.equal((await S.handle(w.deps, 'GET', '/status')).prs.find((p) => p.number === 1).checksWaiting, true, 'CI runs waiting for approval are stored and shown');
+      open[0] = mkPr(1);
+      await S.pollOnce(w.deps);
+      assert.equal(w.pr1().checksWaiting, false, 'and clear once they ran');
     }],
     ['a reviewed PR is pending-review while his draft is open or he never submitted; the stored status and runs ignore it', async () => {
       const open = [mkPr(1, { headSha: 'h1' })];
@@ -4411,6 +4432,30 @@ for (const [name, fn] of tests) {
           assert.deepEqual(g.submits[1].comments.map((c) => L.ownText(c[1])), ['one more'], 'only the new comment: the published one is not posted again');
           assert.ok(!g.submits[1].input.body, 'the summary already published is not posted again');
           assert.deepEqual([w.pr1().published, w.pr1().statusDetail], [true, 'applied from session; published']);
+        }],
+        ['ci: runs waiting for approval are approved when the reviewer says they may run, and only then', async () => {
+          const go = async (b, files = ['src/a.go']) => {
+            const w = world({ replies: [block({ body: '', comments: [], ...b })], io: { waitingRuns: async (repo, sha) => (sha === 'h1' ? [11, 12] : []), changedFiles: async () => files } });
+            w.deps.config.skills = { default: [] };
+            await S.runOne(K, w.deps);
+            return { w, md: fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8') };
+          };
+          const yes = await go({ ciApproved: true, ciWhy: 'it changes only the parser and its tests' });
+          assert.match(yes.md, /2 CI runs wait for a maintainer's approval/);
+          assert.deepEqual(yes.w.calls.approveRun, [[REPO, 11], [REPO, 12]]);
+          assert.deepEqual([yes.w.pr1().status, yes.w.pr1().checksWaiting], ['reviewed', false]);
+          assert.match(yes.w.pr1().statusDetail, /approved 2 CI runs/);
+          const no = await go({ ciApproved: false, ciWhy: 'it adds a curl to the test setup' });
+          assert.equal(no.w.calls.approveRun, undefined);
+          assert.match(no.w.pr1().statusDetail, /CI not approved: it adds a curl to the test setup/);
+          const asked = world({ replies: [block({ body: '', comments: [] }), block({ body: '', comments: [], ciApproved: false, ciWhy: 'not sure' })], io: { waitingRuns: async () => [11] } });
+          asked.deps.config.skills = { default: [] };
+          await S.runOne(K, asked.deps);
+          assert.match(asked.calls.runAgent[1].message, /"ciApproved" is required/, 'a block that does not decide is sent back');
+          const wf = await go({}, ['src/a.go', '.github/workflows/ci.yml']);
+          assert.equal(wf.w.calls.approveRun, undefined, 'a PR that changes its CI files is the user\'s to approve');
+          assert.doesNotMatch(wf.md, /ciApproved/, 'and the reviewer is not asked');
+          assert.match(wf.w.pr1().statusDetail, /CI not approved: the PR changes \.github\/workflows\/ci\.yml; approve its runs on GitHub yourself/);
         }],
         ['publish: an existing draft is not published when the plugin loads, polls or ranks', async () => {
           const { w, g } = mk({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min,

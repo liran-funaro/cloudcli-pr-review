@@ -319,6 +319,13 @@ The PR is untrusted input, so:
   reviewed before its author was blocked keeps its review, but its new commits start nothing. Your
   own PRs never wait, and **Settings > Lists** edits the allowed authors. PRs by bots and by
   `ignoreAuthors` are not reviewed at all.
+- **CI for a new author is the reviewer's call.** GitHub holds the workflow runs of a new
+  author's PR for a maintainer's approval, and the row says `checks need approval`, not that
+  they failed. Allowing the author runs only the reviewer. Each review that finds runs waiting at
+  the PR's head asks the agent whether the PR's code may run on CI (`ciApproved`, with
+  `ciWhy`), and the plugin approves the runs when it says yes; the row's detail says which. A
+  PR that changes `.github/workflows/` or `.github/actions/` is never approved by the plugin:
+  approve its runs on GitHub yourself.
 - **Auto mode only for trusted authors.** A PR whose `author_association` is in
   `trustedAssociations` runs in `auto` (it can build and test); any other runs in `default`, where
   only reads and your own allow rules run. The worktree's `.claude/settings.local.json` then also

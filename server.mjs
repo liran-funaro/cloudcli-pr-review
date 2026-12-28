@@ -199,6 +199,7 @@ export async function pollOnce(deps) {
       }
       // GitHub computes mergeability lazily: UNKNOWN until a query asks, so the last known state stands until then.
       if (pr.mergeState && pr.mergeState !== 'UNKNOWN') e.mergeState = pr.mergeState;
+      e.checksWaiting = !!pr.checksWaiting;
       if (L.TERMINAL.includes(e.status)) { // reopened (syncEnded below gives back what it put away)
         Object.assign(e, { status: e.lastReviewedSha ? 'reviewed' : 'new', statusDetail: '' });
         delete e.mergeChecked;
@@ -464,6 +465,7 @@ async function review(e, cfg, deps, run) {
       continue;
     }
     const userChanges = await write(e, c, v, deps, me, files.answer);
+    await approveCI(e, c, v.block, deps, run);
     delete e.fixHandoffs; // reviewed: the next handoff.md starts from the next hand-off
     const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
     if (e.author === me && e.fixerSessionId) await nextRound(e, deps, { head: c.head, details: run.details, anchors: c.anchors }).catch((err) => run.details.push(`fix loop: ${err.message}`.slice(0, 300)));
@@ -492,7 +494,7 @@ async function missingSkills(e, cfg, deps) {
 function check(block, c, io, seen) {
   if (!block) return { ok: false, errors: ['no ```json block at the end of the reply'] };
   const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''),
-    { saved: !!seen, previousBrief: io.readText(path.join(c.dir, 'brief.md'), ''), openFindings: c.openFindings, loop: c.loopOpts, published: c.published });
+    { saved: !!seen, previousBrief: io.readText(path.join(c.dir, 'brief.md'), ''), openFindings: c.openFindings, loop: c.loopOpts, published: c.published, ci: c.ciWaiting.length > 0 });
   // A PR summary already published is not posted again with the next review.
   if (v.ok && v.plan.summary.trim() && v.plan.summary.trim() === io.readText(path.join(c.dir, 'published-summary.md'), '').trim()) v.plan.summary = '';
   const stale = v.ok && seen ? L.staleEdits(block, seen, c.tagged) : [];
@@ -556,7 +558,8 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // chosen copy's too. A skill only the PR has stays, and rule 2 still holds the PR for it.
   const skills = await io.skillTrees(wt.path, skillsRev);
   const replaced = (p) => skills.some((s) => p === s.dir || p.startsWith(`${s.dir}/`));
-  const hits = L.touchesClaudeConfig(await io.changedFiles(wt.path, `refs/pr-review/${n}-base`)).filter((p) => !replaced(p));
+  const prFiles = await io.changedFiles(wt.path, `refs/pr-review/${n}-base`);
+  const hits = L.touchesClaudeConfig(prFiles).filter((p) => !replaced(p));
   // the user's "Review anyway" allows those files as they were: a later push that leaves them as the user allowed
   // them runs as any PR does, and one that changes any of them is skipped again. The states are of the
   // commit checked out, read from git, so a worktree pinned behind by uncommitted changes never counts.
@@ -609,6 +612,17 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // A repo without them (one of design documents, with no .claude/ at all): the agent is told so, not sent after skills that are not there.
   const absent = skillsFor(cfg, e.repo).filter((s) => !s.includes(':') && !fs.existsSync(path.join(wt.path, '.claude', 'skills', s, 'SKILL.md')));
   if (absent.length) notes.push(`This repo has no ${absent.map((s) => `\`${s}\``).join(', ')} skill${absent.length > 1 ? 's' : ''}: skip ${absent.length > 1 ? 'them' : 'it'} (the plugin does not ask for ${absent.length > 1 ? 'them' : 'it'}), and review against what the repo itself sets out (its README and contributing guide, and its templates). Keep the comment format the prompt describes. If the PR is a design document (an RFC or a proposal), review it as one: whether the problem and its scope are clear, whether the design solves it, what it leaves out or gets wrong against the code it describes, and what is unclear or contradictory; a comment goes on the line it is about.`);
+  // CI runs waiting for a maintainer's approval (a new author's): the reviewer decides on every run that finds them,
+  // unless the PR changes what CI runs, which is the user's call on GitHub.
+  let ciWaiting = await io.waitingRuns(e.repo, head);
+  const ciFiles = L.touchesCI(prFiles);
+  if (ciWaiting.length && ciFiles.length) {
+    const why = `CI not approved: the PR changes ${ciFiles.join(', ')}; approve its runs on GitHub yourself`;
+    if (!run.details.includes(why)) run.details.push(why);
+    ciWaiting = [];
+  } else if (ciWaiting.length) {
+    notes.push(`${ciWaiting.length} CI run${ciWaiting.length > 1 ? 's' : ''} wait for a maintainer's approval at this head: GitHub holds them because the author is new to the repo. Approving lets this PR's code (its tests, build and scripts) run on the repo's CI. Say in \`ciApproved\` whether it may, and why in \`ciWhy\`: \`true\` only when nothing in the diff would misuse CI (fetching or running something from outside, reaching for credentials or the network, mining, or anything unrelated to the PR's purpose). The plugin approves the runs when you say \`true\`.`);
+  }
   const handoffFile = path.join(ctx, 'handoff.md');
   if (e.fixHandoffs?.length) {
     fs.writeFileSync(handoffFile, F.handoffMd(e.fixHandoffs.map((f) => io.readJson(path.join(dir, f), null)).filter(Boolean)));
@@ -681,7 +695,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // The labels the agent may pick, the priority ones aside (the plugin adds those from `priority`).
   const labels = choosable(await io.repoLabels(e.repo), deps);
   fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
-  return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, published, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree,
+  return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, published, ciWaiting, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree,
     loop, loopOpts, external };
 }
 
@@ -918,6 +932,20 @@ async function write(e, c, v, deps, me, answerFile) {
   // What the poll would see now: a run that emptied the draft leaves none open (#1000), until then a poll from before it said one was.
   e.myPending = L.draftOpen(final ? [{ body: final.body, comments: { totalCount: final.comments.length } }] : []);
   return userChanges;
+}
+
+// The reviewer's call on the CI runs waiting at the reviewed head: approved on GitHub when it says they may run.
+async function approveCI(e, c, block, deps, run) {
+  if (!c.ciWaiting.length || block.ciApproved === undefined) return;
+  if (!block.ciApproved) return void run.details.push(`CI not approved: ${block.ciWhy}`);
+  let n = 0;
+  try {
+    for (const id of c.ciWaiting) { await deps.io.approveRun(e.repo, id); n++; }
+  } catch (err) {
+    run.details.push(`CI approval failed: ${err.message}`.slice(0, 300));
+  }
+  if (n) run.details.push(`approved ${n} CI run${n > 1 ? 's' : ''}`);
+  if (n === c.ciWaiting.length) e.checksWaiting = false;
 }
 
 // Step 6: publish. The pending review is submitted as a COMMENT review (never an approval or a change
@@ -1541,6 +1569,7 @@ async function applyFromSession(deps, key) {
     const had = { summary: io.readText(path.join(c.dir, 'summary.md'), ''), brief: io.readText(path.join(c.dir, 'brief.md'), '') };
     Object.assign(e, { answeredSha: c.head, answeredEventAt: c.lastEventAt });
     const userChanges = await write(e, c, v, deps, me, answerFile);
+    await approveCI(e, c, block, deps, run);
     io.writeJsonAtomic(answerFile, { block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now(), applied: true });
     const pub = await publishAfterRun(e, cfg, deps, me, await secretsFor(cfg, deps), run); // held as a run's would be
     Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details].join('; '), lastReviewedSha: c.head,
@@ -1607,7 +1636,7 @@ export function statusJson(deps) {
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
-      key: e.key, repo: e.repo, number: e.number, frozen: frozen(e, deps.config), title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
+      key: e.key, repo: e.repo, number: e.number, frozen: frozen(e, deps.config), title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, checksWaiting: !!e.checksWaiting, mode: e.mode,
       association: e.association ?? null, authorBlocked: !!e.authorBlocked,
       publishable: e.status === 'reviewed' && !e.published && !idle(e, deps), // the stored status: a queued or ranking row shows Publish, off
       publishedAt: e.publishedAt ?? null,

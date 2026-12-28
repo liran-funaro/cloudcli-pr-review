@@ -154,6 +154,8 @@ const MERGE = {
   UNSTABLE: ['checks failing', 'pending', 'Mergeable, but some status checks are failing'],
   BLOCKED: ['blocked', '', 'Not mergeable yet: a required review or check is missing'],
 };
+// Runs GitHub holds for a maintainer's approval make the state UNSTABLE or BLOCKED: they have not failed, they have not run.
+const CI_WAIT = ['checks need approval', 'pending', 'CI runs wait for a maintainer\'s approval: the reviewer decides on its next run'];
 const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|slow)/.test(st) ? 'running' : /^queued/.test(st) ? 'busy'
   : st === 'pending-review' ? 'pending' : st === 'published-review' ? 'published' : '');
 // The order inside a repo: waiting (anything not reviewed), pending-review, published-review (and reviewed, with nothing to publish), approved, drafts.
@@ -330,7 +332,7 @@ function build(root, host) {
     }
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
     if (p.agentApproved) line.append(el('span', { class: 'pill agentok', text: 'agent-approved', title: 'The agent would approve it as it stands. Review it yourself before you approve: the plugin never approves.' }));
-    const merge = !ended(p) && MERGE[p.mergeState];
+    const merge = !ended(p) && (p.checksWaiting ? CI_WAIT : MERGE[p.mergeState]);
     if (merge) line.append(el('span', { class: `pill merge ${merge[1]}`.trim(), text: merge[0], title: merge[2] }));
     if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));
     // Not ready for the user: built on another PR. The agent reviews only its own commits.

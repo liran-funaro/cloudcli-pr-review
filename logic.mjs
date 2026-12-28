@@ -86,6 +86,9 @@ export function touchesClaudeConfig(paths) {
   return paths.filter((p) => /(^|\/)\.claude(\/|$)/.test(p) || /(^|\/)\.mcp\.json$/.test(p));
 }
 
+// The PR's changes to what CI runs: its workflows and actions. CI runs of such a PR are the user's to approve, not the reviewer's.
+export const touchesCI = (paths) => paths.filter((p) => /^\.github\/(workflows|actions)\//.test(p));
+
 // The Claude files a run would load that differ from what the user allowed with "Review anyway"
 // (`allowed`, path to state, from `fileStates`): none left, and the run needs no new OK.
 export const claudeChanged = (allowed, states) => Object.keys(states).filter((p) => allowed?.[p] !== states[p]);
@@ -398,6 +401,8 @@ function shapeErrors(d, saved) {
   if (d.labels !== undefined) errs.push(...labelsErrors(d));
   if (d.effort !== undefined || d.effortWhy !== undefined) errs.push(...effortErrors(d)); // a block without it: the rank turn asks
   if (d.agentApproved !== undefined && typeof d.agentApproved !== 'boolean') errs.push('"agentApproved" must be true or false');
+  if (d.ciApproved !== undefined && typeof d.ciApproved !== 'boolean') errs.push('"ciApproved" must be true or false');
+  else if (d.ciApproved !== undefined && !nonEmpty(d.ciWhy)) errs.push('"ciApproved" needs "ciWhy": one short sentence on why CI may run, or why not');
   if (d.brief !== undefined && typeof d.brief !== 'string') errs.push('"brief" must be a string');
   else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for the user, in the sections the prompt names');
   d.comments.forEach((e, i) => {
@@ -485,9 +490,10 @@ const TAKES = ['change', 'no-change'];
 
 // `loop` (loop mode: The user's own PR with a fixer): `externalIds`, the external comments the reviewer may judge, and
 // `externalThreads`, the external reviewers' threads, which it never replies to itself.
-export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [], loop = null, published = [] } = {}) {
+export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [], loop = null, published = [], ci = false } = {}) {
   const shape = shapeErrors(desired, saved);
   if (shape.length) return { ok: false, errors: shape };
+  if (ci && !saved && desired.ciApproved === undefined) return { ok: false, errors: ['"ciApproved" is required: CI runs wait for approval (see pr.md); say whether they may run, with "ciWhy"'] };
   const errors = [];
   if (!loop && desired.external !== undefined) return { ok: false, errors: ['"external" is only for loop mode'] };
   const seen = new Set();
