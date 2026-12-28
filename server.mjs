@@ -284,7 +284,7 @@ async function ciPoll(e, pr, jobs, deps, { blocked, now }) {
   if (!jobs) return;
   const r = CK.followUp(e.ci ?? CK.emptyCi(pr.headSha), jobs, now);
   e.ci = r.ci;
-  const notes = await ciActions(e, r, deps);
+  const notes = await ciActions(e, r, deps, jobs);
   if (notes.length) e.ciNote = notes.join('; ');
   const judge = CK.toJudge(e.ci, jobs, now);
   e.ci = judge.ci;
@@ -437,7 +437,7 @@ async function review(e, cfg, deps, run) {
       { headSha: c.head }, c.events, opts).reasons;
     if (e.lastReviewedSha && c.skillsTree && c.skillsTree !== e.skillsTree) changed.push('skills'); // reviewed with other skills
     const reasons = [...(e.fixHandoffs?.length ? ['handoff'] : []), ...(run.manual && !e.fixHandoffs?.length ? ['manual'] : []), ...(draftChanged ? ['draft'] : []),
-      ...(e.secretHit ? [`the last answer contained a secret (value of ${e.secretHit})`] : []), ...changed];
+      ...(e.secretHit ? [`the last answer contained a secret (value of ${e.secretHit})`] : []), ...changed, ...(c.checkJobs.length ? ['checks'] : [])];
     const saved = io.readJson(files.answer, null);
     let v = null;
     if (saved && !saved.applied && !run.manual && !changed.length && saved.headSha === c.head) {
@@ -672,8 +672,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
     delete e.ciNote;
   }
   let checkJobs = [];
+  let headJobs = [];
   try {
-    const judge = CK.toJudge(e.ci, await io.headJobs(e.repo, head), deps.now());
+    headJobs = await io.headJobs(e.repo, head);
+    const judge = CK.toJudge(e.ci, headJobs, deps.now());
     e.ci = judge.ci;
     checkJobs = judge.jobs;
   } catch (err) {
@@ -760,7 +762,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // The labels the agent may pick, the priority ones aside (the plugin adds those from `priority`).
   const labels = choosable(await io.repoLabels(e.repo), deps);
   fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
-  return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, published, ciWaiting, checkJobs, issueNumbers, mustFlaky, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree,
+  return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, published, ciWaiting, checkJobs, headJobs, issueNumbers, mustFlaky, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree,
     loop, loopOpts, external };
 }
 
@@ -1039,18 +1041,21 @@ async function checksMd(e, jobs, head, deps) {
 // The reviewer's verdicts on the failed jobs, acted on after the write.
 async function actOnChecks(e, c, block, deps, run) {
   if (!c.checkJobs?.length || !Array.isArray(block.checks)) return;
-  const r = CK.record(e.ci, block.checks, c.checkJobs, deps.now());
+  const r = CK.record(e.ci, block.checks, c.checkJobs, deps.now(), c.headJobs);
   e.ci = r.ci;
-  run.details.push(...(await ciActions(e, r, deps)));
+  run.details.push(...(await ciActions(e, r, deps, c.headJobs)));
 }
 
-// The re-runs and the issue writes record or followUp decided, and what they did. A refused re-run stays counted, so it can't loop.
-async function ciActions(e, r, deps) {
+// The re-runs and the issue writes record or followUp decided, and what they did. A refused re-run stays counted, so it
+// can't loop, and is tried again on the next poll: no new attempt will come for it to wait on.
+async function ciActions(e, r, deps, jobs) {
   const notes = [...r.notes];
   for (const id of r.reruns) {
     try {
       await deps.io.rerunJob(e.repo, id);
     } catch (err) {
+      const j = jobs.find((x) => x.jobId === id);
+      if (j) delete e.ci.last[CK.jobKey(j)];
       notes.push(`re-run refused: ${err.message}`.slice(0, 200));
     }
   }
@@ -1064,20 +1069,25 @@ async function fileIssue(e, f, deps) {
   const what = f.verdict === 'test-bug' ? 'test bug' : 'flaky';
   const line = CK.occurrenceLine({ at: f.at ?? deps.now(), pr: e.number, url: f.url, runId: f.runId, job: f.name });
   const secrets = await secretsFor(normalizeConfig(deps.config), deps);
+  // The issues the plugin opened, by test: search finds a new one late, and one test can fail in two jobs.
+  const opened = ((stateOf(deps).repos[e.repo] ??= {}).flakyOpened ??= {});
+  const name = f.test ?? f.issue?.title;
+  const number = typeof f.issue === 'number' ? f.issue : opened[name];
   try {
-    if (typeof f.issue === 'number') {
-      const i = await io.getIssue(e.repo, f.issue);
+    if (number) {
+      const i = await io.getIssue(e.repo, number);
       const body = CK.withCounter(i.body, line, f.verdict);
       const leaked = L.findSecrets(body, secrets);
       if (leaked) return `issue not filed: secret (value of ${leaked})`;
-      await io.updateIssue(e.repo, f.issue, { body, ...(i.state === 'CLOSED' ? { state: 'open' } : {}) });
-      return `${what}: counted on #${f.issue} (${CK.counted(body)})${i.state === 'CLOSED' ? ', reopened' : ''}`;
+      await io.updateIssue(e.repo, number, { body, ...(i.state === 'CLOSED' ? { state: 'open' } : {}) });
+      return `${what}: counted on #${number} (${CK.counted(body)})${i.state === 'CLOSED' ? ', reopened' : ''}`;
     }
     const body = CK.withCounter(L.withMark(f.issue.body, 'agent'), line, f.verdict);
     const leaked = L.findSecrets(`${f.issue.title}\n${body}`, secrets);
     if (leaked) return `issue not filed: secret (value of ${leaked})`;
     const names = new Set((await io.repoLabels(e.repo)).map((l) => l.name));
     const n = await io.createIssue(e.repo, { title: f.issue.title, body, labels: (f.issue.labels ?? []).filter((l) => names.has(l)) });
+    opened[name] = n;
     return `${what}: opened #${n}`;
   } catch (err) {
     return `issue not filed: ${err.message}`.slice(0, 200);

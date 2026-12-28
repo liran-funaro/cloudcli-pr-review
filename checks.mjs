@@ -9,7 +9,9 @@ export const LOG_BYTES = 16000;
 // The tail of a job's log, without colours or the timestamp GitHub puts on every line.
 export function trimLog(text) {
   const lines = String(text ?? '').replace(/\x1b\[[0-9;]*m/g, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '').split('\n');
-  return lines.slice(-LOG_LINES).join('\n').slice(-LOG_BYTES);
+  // The failing step ends at its exit line: what runs after it (cleanup, `if: always()` dumps) would push the failure out.
+  const end = lines.findIndex((l) => l.startsWith('##[error]Process completed with exit code'));
+  return lines.slice(0, end < 0 ? lines.length : end + 1).slice(-LOG_LINES).join('\n').slice(-LOG_BYTES);
 }
 
 // A fence longer than any run of backticks in the text, so the text can't close it.
@@ -114,8 +116,11 @@ const entryOf = (c, j) => ({ key: jobKey(j), jobId: j.jobId, runId: j.runId, nam
 // The reviewer's verdicts, applied: per job, a real failure stops everything; a flaky test or a test bug is re-run
 // (RERUNS per head), or, with the cap spent, a test bug is filed; a job asked about after its re-run passed files its
 // flaky tests at once; a flaky environment waits for its first backoff.
-export function record(ci0, checks, jobs, now) {
+// `all` is every job at the head: GitHub refuses a job's re-run while its run is going, or a second one of a run being
+// re-run, so such a job waits on the record for the poll to re-run it.
+export function record(ci0, checks, jobs, now, all = jobs) {
   const ci = copy(ci0);
+  const busy = busyRuns(all);
   const reruns = [];
   const files = [];
   const notes = [];
@@ -132,10 +137,12 @@ export function record(ci0, checks, jobs, now) {
     if (passed) { files.push(...mine.filter((c) => c.verdict === 'flaky-test').map((c) => entryOf(c, j))); continue; }
     if (mine.some((c) => ISSUED.includes(c.verdict))) {
       if ((ci.reruns[key] ?? 0) < RERUNS) {
+        ci.pending.push(...mine.filter((c) => ISSUED.includes(c.verdict)).map((c) => entryOf(c, j)));
+        if (busy.has(j.runId)) continue;
+        busy.add(j.runId);
         ci.reruns[key] = (ci.reruns[key] ?? 0) + 1;
         ci.last[key] = j.attempt;
         reruns.push(j.jobId);
-        ci.pending.push(...mine.filter((c) => ISSUED.includes(c.verdict)).map((c) => entryOf(c, j)));
         notes.push(`re-ran ${j.name} (${ci.reruns[key]} of ${RERUNS})`);
       } else files.push(...mine.filter((c) => c.verdict === 'test-bug').map((c) => entryOf(c, j)));
       continue;
@@ -145,31 +152,35 @@ export function record(ci0, checks, jobs, now) {
   return { ci, reruns, files, notes };
 }
 
-// A poll's follow-up on what record left: each pending or backing-off job, on its latest attempt.
+const busyRuns = (jobs) => new Set(jobs.filter((j) => j.status !== 'completed').map((j) => j.runId));
+
+// A poll's follow-up on what record left: each pending or backing-off job, on its latest attempt, one re-run per run.
 export function followUp(ci0, jobs, now) {
   const ci = copy(ci0);
   const reruns = [];
   const files = [];
   const notes = [];
   const latest = new Map(jobs.map((j) => [jobKey(j), j]));
-  const rerun = (j, key) => { reruns.push(j.jobId); ci.last[key] = j.attempt; ci.judged[done(j)] = true; };
-  const ready = (j, key) => j && j.status === 'completed' && !(ci.last[key] != null && j.attempt <= ci.last[key]);
+  const busy = busyRuns(jobs);
+  const rerun = (j, key) => { reruns.push(j.jobId); busy.add(j.runId); ci.last[key] = j.attempt; ci.judged[done(j)] = true; };
+  const ready = (j, key) => j && j.status === 'completed' && !busy.has(j.runId) && !(ci.last[key] != null && j.attempt <= ci.last[key]);
   for (const key of [...new Set(ci.pending.map((p) => p.key))]) {
     const j = latest.get(key);
     if (!ready(j, key)) continue;
     const mine = ci.pending.filter((p) => p.key === key);
     ci.pending = ci.pending.filter((p) => p.key !== key);
     if (j.conclusion === 'success') {
-      files.push(...mine.filter((p) => p.verdict === 'flaky-test'));
+      // With a test bug among them, the agent judges the whole job again, and record files each entry once then.
       if (mine.some((p) => p.verdict === 'test-bug')) { ci.ask[key] = 'rerun-passed'; notes.push(`${j.name} passed on a re-run: the reviewer is asked again`); }
+      else files.push(...mine);
     } else if ((ci.reruns[key] ?? 0) < RERUNS) {
       ci.reruns[key] = (ci.reruns[key] ?? 0) + 1;
       rerun(j, key);
       ci.pending.push(...mine);
       notes.push(`re-ran ${j.name} (${ci.reruns[key]} of ${RERUNS})`);
-    } else {
+    } else { // the cap spent; the agent is asked about this attempt even if a refused re-run marked it judged
       files.push(...mine.filter((p) => p.verdict === 'test-bug'));
-      if (mine.some((p) => p.verdict === 'flaky-test')) { ci.ask[key] = 'reruns-failed'; notes.push(`${j.name} failed both re-runs: the reviewer is asked again`); }
+      if (mine.some((p) => p.verdict === 'flaky-test')) { ci.ask[key] = 'reruns-failed'; delete ci.judged[done(j)]; notes.push(`${j.name} failed both re-runs: the reviewer is asked again`); }
       else ci.judged[done(j)] = true;
     }
   }

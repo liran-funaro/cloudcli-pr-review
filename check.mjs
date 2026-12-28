@@ -123,6 +123,32 @@ const tests = [
         const other = CK.followUp(r.ci, [job({ attempt: 9, jobId: 900, failedStep: 'Run make test' })], T + 99 * 60 * min);
         assert.deepEqual([other.reruns, other.ci.env['9/IT'], other.ci.ask['9/IT']], [[], undefined, 'env-changed']);
       }],
+      ['ci: one re-run per workflow run at a time, and none while the run is still going', () => {
+        const b = job({ jobId: 101, name: 'IT2' });
+        const two = [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }, { job: 101, verdict: 'flaky-test', test: 'TestB', why: 'x', issue: 782 }];
+        let r = CK.record(CK.emptyCi('h1'), two, [job(), b], T);
+        assert.deepEqual([r.reruns, r.ci.reruns['9/IT2'] ?? 0, r.ci.pending.length], [[100], 0, 2], 'GitHub refuses a second job of a run already re-running');
+        assert.deepEqual(CK.followUp(r.ci, [job({ attempt: 2, jobId: 200, status: 'in_progress', conclusion: null }), b], T).reruns, [], 'not while the run is going');
+        r = CK.followUp(r.ci, [job({ attempt: 2, jobId: 200 }), b], T);
+        assert.deepEqual(r.reruns, [200], 'one per run per pass');
+        const busy = CK.record(CK.emptyCi('h1'), two.slice(0, 1), [job()], T, [job(), job({ jobId: 102, name: 'Lint', status: 'in_progress', conclusion: null })]);
+        assert.deepEqual([busy.reruns, busy.ci.reruns['9/IT'] ?? 0, busy.ci.pending.length], [[], 0, 1], 'a sibling still running: it waits for the poll');
+        assert.deepEqual(CK.followUp(busy.ci, [job(), job({ jobId: 102, name: 'Lint' })], T).reruns, [100]);
+      }],
+      ['ci: a test bug and a flaky test in one job: a pass files nothing until the agent judges again, then each once', () => {
+        const mixed = [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }, { job: 100, verdict: 'test-bug', test: 'TestOld', why: 'x', issue: 782 }];
+        const ok = job({ attempt: 2, jobId: 200, conclusion: 'success' });
+        const passed = CK.followUp(CK.record(CK.emptyCi('h1'), mixed, [job()], T).ci, [ok], T);
+        assert.deepEqual([passed.files, passed.ci.ask['9/IT']], [[], 'rerun-passed']);
+        const again = CK.record(passed.ci, mixed.map((c) => ({ ...c, job: 200, verdict: 'flaky-test' })), [ok], T);
+        assert.deepEqual(again.files.map((f) => f.issue), [781, 782]);
+      }],
+      ['logs: the tail ends where the failing step ended, not after the steps that ran after it', () => {
+        const log = ['--- FAIL: TestA', ...Array(10).fill('x'), '##[error]Process completed with exit code 1.', ...Array(300).fill('docker logs dump')].join('\n');
+        const t = CK.trimLog(log);
+        assert.match(t, /--- FAIL: TestA[\s\S]*##\[error\]Process completed with exit code 1\./);
+        assert.doesNotMatch(t, /docker logs dump/);
+      }],
       ['ci: a re-run that has not started yet is waited for, not re-run again', () => {
         const r = CK.record(CK.emptyCi('h1'), [{ job: 100, verdict: 'flaky-test', test: 'TestA', why: 'x', issue: 781 }], [job()], T);
         const same = CK.followUp(r.ci, [job()], T + min);
@@ -2103,6 +2129,20 @@ for (const [name, fn] of tests) {
             io: { headJobs: async () => [again({ conclusion: 'success' })] } });
           assert.deepEqual([w.calls.createIssue, w.calls.updateIssue], [undefined, undefined]);
           assert.match(detail, /issue not filed: secret \(value of apiKey\)/);
+        }],
+        ['ci poll: a refused re-run is tried again on the next poll, and the cap still holds', async () => {
+          const w = world({ prs: { [REPO]: [mkPr(1, { checksState: 'FAILURE' })] }, entries: entry({ status: 'reviewed', needsRun: false, reasons: [], lastReviewedSha: 'h1', ci: pending(781) }),
+            io: { headJobs: async () => [again()], rerunJob: async (repo, id) => { w.calls.refused = [...(w.calls.refused ?? []), id]; throw new Error('HTTP 403'); } } });
+          await S.pollOnce(w.deps);
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.calls.refused, w.pr1().ci.ask['9/IT'], w.pr1().needsRun, w.pr1().reasons], [[101], 'reruns-failed', true, ['checks']]);
+        }],
+        ['ci poll: one new flaky test failing in two jobs opens one issue', async () => {
+          const k = { runId: 8, jobId: 300, name: 'IT', url: 'https://github.com/O/r/actions/runs/8/job/300' };
+          const issue = { title: '[flaky test] TestA', body: 'Observed failure', labels: [] };
+          const ci = CK.record(CK.emptyCi('h1'), [100, 300].map((id) => ({ job: id, verdict: 'flaky-test', test: 'TestA', why: 'timing', issue })), [j, { ...j, ...k }], T).ci;
+          const { w } = await poll({ ci, checksState: 'SUCCESS', io: { headJobs: async () => [again({ conclusion: 'success' }), { ...j, ...k, attempt: 2, jobId: 301, conclusion: 'success' }] } });
+          assert.deepEqual([w.calls.createIssue?.length, w.calls.updateIssue?.map((u) => u[1])], [1, [1010]]);
         }],
         ['ci poll: a new head starts over', async () => {
           const { w } = await poll({ ci: { ...CK.emptyCi('h0'), reruns: { '9/IT': 2 } }, ciNote: 'flaky: opened #5', checksState: null });
@@ -4629,6 +4669,12 @@ for (const [name, fn] of tests) {
               assert.deepEqual(w.calls.rerunJob, [[REPO, 100]]);
               assert.deepEqual([w.pr1().ci.reruns['9/IT'], w.pr1().ci.pending.length, w.pr1().ci.head], [1, 1, 'h1']);
               assert.match(w.pr1().statusDetail, /re-ran IT \(1 of 2\)/);
+            }],
+            ['ci run: a run for failed checks tells the agent so', async () => {
+              const w = world({ entries: entry({ status: 'reviewed', lastReviewedSha: 'h1', sessionId: 's1', briefed: true, promptId: PROMPT_ID, reasons: ['checks'] }),
+                replies: [block({ body: '', comments: [], checks: flaky })], io: { diff: async () => patch, headJobs: async () => [j], jobLog: async () => '--- FAIL: TestA' } });
+              await S.runOne(K, w.deps);
+              assert.match(w.calls.runAgent[0].message, /changed: checks failed: read checks\.md/);
             }],
             ['ci run: an unreadable log is said so', async () => {
               const w = await run([block({ body: '', comments: [], checks: flaky })], { jobLog: async () => { throw new Error('HTTP 410'); } });
