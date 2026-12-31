@@ -155,7 +155,8 @@ export async function screen({ model, input, timeout = 120000 }) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-export const jobLog = (repo, jobId) => run('gh', ['api', `repos/${repo}/actions/jobs/${jobId}/logs`]);
+// gh refuses a response with terminal escapes unless allowed, and every CI log has colours: trimLog strips them.
+export const jobLog = (repo, jobId) => run('gh', ['api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/${jobId}/logs`]);
 export const rerunJob = (repo, jobId) => run('gh', ['api', '-X', 'POST', `repos/${repo}/actions/jobs/${jobId}/rerun`]);
 // Failed checks from other apps (DCO, Coveralls...) and commit statuses: listed for the agent, never re-run.
 export async function otherFailures(repo, sha) {

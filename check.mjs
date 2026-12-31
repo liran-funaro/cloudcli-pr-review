@@ -148,6 +148,10 @@ const tests = [
         assert.match(t, /^line 250\n/);
         assert.ok(CK.trimLog('x'.repeat(50000)).length <= CK.LOG_BYTES);
       }],
+      ['logs: every escape sequence and stray control character goes, tabs and newlines stay', () => {
+        const t = CK.trimLog('a\u001b[2K\u001b[1;1Hb\u001b]0;title\u0007c\u001b]8;;https://x\u001b\\d\u001b(Be\u001bMf\r\u0000\u0008g\th\ni');
+        assert.equal(t, 'abcdefg\th\ni');
+      }],
       ['ci: checks needs one entry per failed job, valid verdicts, and issues only where they belong', () => {
         const ctx = { jobs: [job()], issues: new Set([781]), mustFlaky: new Set() };
         assert.match(CK.checksErrors(undefined, ctx).join(), /"checks" is required/);
@@ -5041,6 +5045,12 @@ if (process.argv.includes('--live')) {
         assert.ok(j.completedAt === null || Number.isFinite(j.completedAt));
         assert.ok(j.failedStep === null || typeof j.failedStep === 'string');
       }
+      const done = jobs.find((j) => j.status === 'completed');
+      if (done) {
+        const log = await io.jobLog(repo, done.jobId);
+        assert.ok(log.length > 0, 'a finished job has a log');
+        assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]/.test(CK.trimLog(log)), 'the trimmed log holds no control characters');
+      } else console.log('  no finished job to read a log from');
       const issues = await io.trackedIssues(repo);
       assert.ok(issues.every((i) => Number.isInteger(i.number) && ['OPEN', 'CLOSED'].includes(i.state) && Array.isArray(i.labels)));
       console.log(`  ${jobs.length} jobs at #${prs[0]?.number}, ${issues.length} tracked issues`);

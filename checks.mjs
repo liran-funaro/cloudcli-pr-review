@@ -6,9 +6,11 @@
 export const LOG_LINES = 150;
 export const LOG_BYTES = 16000;
 
-// The tail of a job's log, without colours or the timestamp GitHub puts on every line.
+// The tail of a job's log, without the timestamp GitHub puts on every line or any terminal escape: colours, cursor
+// moves, titles and links (OSC), and stray control characters. Tabs and newlines stay.
+const ESCAPES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f]/g;
 export function trimLog(text) {
-  const lines = String(text ?? '').replace(/\x1b\[[0-9;]*m/g, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '').split('\n');
+  const lines = String(text ?? '').replace(ESCAPES, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '').split('\n');
   // The failing step ends at its exit line: what runs after it (cleanup, `if: always()` dumps) would push the failure out.
   const end = lines.findIndex((l) => l.startsWith('##[error]Process completed with exit code'));
   return lines.slice(0, end < 0 ? lines.length : end + 1).slice(-LOG_LINES).join('\n').slice(-LOG_BYTES);
