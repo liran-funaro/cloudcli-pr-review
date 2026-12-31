@@ -321,8 +321,12 @@ The PR is untrusted input, so:
   for their other PRs, which are each screened. **Junk** (spam, a trivial drive-by, purposeless
   AI-written churn): the PR stays held, and its row says `held: looks like spam: …`. It is screened
   again only when its head, title or description changes. **Any failure** (no CLI, a timeout, an
-  answer that isn't exactly one verdict line) holds it as `held: screen failed: …`, retried at most
-  hourly. A PR reviewed before its author was blocked is never screened. `screenModel: ""` turns
+  answer that isn't exactly one verdict line) holds it as `held: screen failed: …`, with the
+  CLI's own words or what came back. The same failure on the same PR is retried after 1, 2, 4
+  hours and so on, at most a day apart; a new head or edited text retries at once. A screened PR's
+  row has a `screened` pill whose tooltip gives the reason. A PR reviewed before its author was
+  blocked is never screened. The PRs already held when the screen first loads are each screened
+  on the first poll, one after another, behind the reviews already queued. `screenModel: ""` turns
   the screen off, and such PRs wait for you, as before: no run, no rank turn. A held row says why
   and has **Allow <author>**. After a confirmation, that adds the author to `allowAuthors` in the
   config and queues the PR, and their other PRs are queued too. An allowed author's PRs run

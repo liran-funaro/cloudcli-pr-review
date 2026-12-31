@@ -46,6 +46,23 @@ const tests = [
     assert.ok(p.length < SC.DIFF_CAP + 5000, 'the diff is cut');
     assert.match(p, /2026-12-30 \(1 day old\)/, 'the age, since the model does not know today\'s date');
   }],
+  ['screen: the description and file list are capped too, and a missing diff is explained', () => {
+    const user = { login: 'syn', type: 'User', createdAt: 0, publicRepos: 0, followers: 0, bio: '' };
+    const files = Array.from({ length: 500 }, (_, i) => ({ path: `f${i}.txt`, additions: 1, deletions: 0 }));
+    const p = SC.packet({ repo: 'O/r', repoDescription: '', pr: { number: 5, title: 't', body: 'b'.repeat(30000), author: 'syn', association: 'NONE' }, files, user, orgs: [], now: 0 });
+    assert.ok(p.length < 30000, `the packet stays small: ${p.length}`);
+    assert.match(p, /description cut at 10000 characters/);
+    assert.match(p, /and 200 more files/);
+    assert.match(p, /no text diff: GitHub sends none for binary or very large files/);
+  }],
+  ['screen: a failure on the same PR backs off, 1, 2, 4 hours up to a day', () => {
+    const pr = { headSha: 'h1', title: 't', body: '' };
+    const H = 3600000;
+    const f = (fails) => ({ screen: { verdict: 'failed', head: 'h1', textHash: SC.textHash(pr), at: 0, fails } });
+    const cfg = { screenModel: 'haiku' };
+    assert.deepEqual([[1, H - 1], [1, H], [3, 4 * H - 1], [3, 4 * H], [9, 24 * H]].map(([n, now]) => SC.due(f(n), pr, cfg, now)), [false, true, false, true, true]);
+    assert.equal(SC.due(f(9), { ...pr, headSha: 'h2' }, cfg, 1), true, 'a new head screens it at once');
+  }],
   ['screen: a junk verdict holds until the head, title or description changes; genuine covers the PR', () => {
     const pr = { headSha: 'h1', title: 't', body: null };
     const junk = { verdict: 'junk', head: 'h1', textHash: SC.textHash(pr) };
@@ -1266,7 +1283,7 @@ if (domAt >= 0) {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Acme/app', 'Acme/empty'] },
     lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Acme/app: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
-      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only', effort: 'easy', effortWhy: evil, summary: 'Please split it.', agentApproved: true, needsYou: true }),
+      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { screened: 'fixes a real bug', published: true, priority: 'P3', priorityWhy: 'nits only', effort: 'easy', effortWhy: evil, summary: 'Please split it.', agentApproved: true, needsYou: true }),
       { key: 'Acme/app#933', repo: 'Acme/app', number: 933, title: evil, author: 'arner', draft: false, mode: 'default', mergeState: 'UNSTABLE', checksWaiting: true,
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, userChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
         imported: true, prUrl: 'https://github.com/Acme/app/pull/933', summary: `Looks good.\n${evil}`, brief: `### What it does\n${evil}` },
@@ -1464,6 +1481,8 @@ if (domAt >= 0) {
   assert.equal(rowOf(7).querySelectorAll('.sub').length, 1, 'the status detail is a second line');
   assert.equal(rowOf(20).querySelectorAll('.sub').length, 0, 'only when there is one');
   assert.deepEqual([...shadow.querySelectorAll('.dot')].map((d) => d.closest('.row').querySelector('.num').textContent).sort(), ['#30', '#31'], 'the dot marks what the badge counts, and only that');
+  assert.deepEqual([...shadow.querySelectorAll('.pill.screened')].map((x) => [x.closest('.row').querySelector('.num').textContent, x.textContent, x.title]),
+    [['#31', 'screened', 'Screened as a genuine contribution: fixes a real bug']], 'a screened PR says so, with the reason');
   assert.deepEqual([...shadow.querySelectorAll('.pill.agentok')].map((x) => [x.closest('.row').querySelector('.num').textContent, x.textContent]), [['#31', 'agent-approved']], 'the agent\'s verdict is a pill');
   assert.match(rowOf(31).querySelector('.pill.agentok').getAttribute('title'), /the plugin never approves/);
   assert.deepEqual([rowOf(30).querySelector('.head').firstChild.className, rowOf(30).querySelector('.dot').getAttribute('aria-label')], ['dot', 'Needs you'], 'before the title, with a label');
@@ -1584,6 +1603,7 @@ if (domAt >= 0) {
   allow().click();
   await tick();
   assert.match(asked, /syn is FIRST_TIME_CONTRIBUTOR in Acme\/app.*their other PRs are reviewed from now on/s, 'it asks first, naming what it allows');
+  assert.match(asked, /held until a screen finds it genuine/, 'and says why it is held now');
   assert.equal(posts.length, 0);
   globalThis.confirm = () => true;
   allow().click();
@@ -2813,7 +2833,12 @@ for (const [name, fn] of tests) {
             assert.deepEqual([w.pr1().status, w.calls.runAgent, w.pr1().lastRunAt], ['skipped', undefined, T], JSON.stringify(Object.keys(io)));
             assert.match(w.pr1().statusDetail, /^held: screen failed: /);
             await S.pollOnce(w.deps);
-            assert.deepEqual([w.pr1().needsRun, w.pr1().status], [true, 'skipped'], 'queued again, the row still says why; the hourly limit spaces it');
+            assert.deepEqual([w.pr1().needsRun, w.pr1().status, w.pr1().screen.fails], [false, 'skipped', 1], 'not again before its backoff');
+            w.deps.now = () => T + 61 * min;
+            await S.pollOnce(w.deps);
+            assert.deepEqual([w.pr1().needsRun, w.pr1().status], [true, 'skipped'], 'queued again an hour on, the row still says why');
+            await S.runOne(K, w.deps);
+            assert.equal(w.pr1().screen.fails, 2, 'the same failure again: the next wait doubles');
           }
         }],
         ['screen: a failed screen\'s row shows what came back, and never a secret', async () => {
@@ -2827,6 +2852,20 @@ for (const [name, fn] of tests) {
           const leak = await held({ screen: async () => { throw new Error('gateway said: bad key cloudcli-key-123456'); } });
           assert.ok(!leak.includes('cloudcli-key-123456'), leak);
           assert.match(leak, /^held: screen failed: its error text held a secret \(value of apiKey\)/);
+        }],
+        ['screen: a review that fails early after a genuine screen is tried at the next poll, not an hour on', async () => {
+          const w = on(world({ prs: { [REPO]: [mkPr(1, first)] }, entries: {}, io: { fetchHead: async () => { throw new Error('fetch failed'); } } }));
+          await S.pollOnce(w.deps);
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.pr1().screen.verdict, w.pr1().status, w.pr1().lastRunAt], ['genuine', 'failed', undefined]);
+        }],
+        ['screen: a genuine PR gets the checks reason, and its row keeps the screen\'s reason', async () => {
+          const j = { runId: 9, attempt: 1, jobId: 100, name: 'IT', workflow: 'CI', status: 'completed', conclusion: 'failure', completedAt: T, failedStep: 'Run make test', url: 'u' };
+          const w = on(world({ prs: { [REPO]: [mkPr(1, { ...first, checksState: 'FAILURE' })] }, io: { headJobs: async () => [j] },
+            entries: entry({ status: 'reviewed', needsRun: false, reasons: [], lastReviewedSha: 'h1', screen: { verdict: 'genuine', why: 'fixes a real bug', head: 'h1' } }) }));
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.pr1().needsRun, w.pr1().reasons], [true, ['checks']]);
+          assert.equal(S.statusJson(w.deps).prs.find((p) => p.number === 1).screened, 'fixes a real bug');
         }],
         ['screen: a PR reviewed before and blocked later is never screened', async () => {
           const w = on(world({ prs: { [REPO]: [mkPr(1, { author: 'syn', association: 'NONE' })] }, entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', sessionId: 's1' }) }));

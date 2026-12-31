@@ -332,6 +332,7 @@ function build(root, host) {
       line.append(el('span', { class: `pill effort ${p.effort}`, text: p.effort, title: label, 'aria-label': label }));
     }
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
+    if (p.screened) line.append(el('span', { class: 'pill screened', text: 'screened', title: `Screened as a genuine contribution: ${p.screened}` }));
     if (p.agentApproved) line.append(el('span', { class: 'pill agentok', text: 'agent-approved', title: 'The agent would approve it as it stands. Review it yourself before you approve: the plugin never approves.' }));
     const merge = !ended(p) && (p.checksWaiting ? CI_WAIT : p.mergeState === 'UNSTABLE' && /^(PENDING|EXPECTED)$/.test(p.checksState) ? CI_RUNNING : MERGE[p.mergeState]);
     if (merge) line.append(el('span', { class: `pill merge ${merge[1]}`.trim(), text: merge[0], title: merge[2] }));
@@ -410,7 +411,7 @@ function build(root, host) {
       const allow = action('button', `Allow ${p.author}`, `Allow ${p.author} and review`, { type: 'button' });
       allow.disabled = /^(merged|closed)/.test(p.status);
       allow.addEventListener('click', () => {
-        if (!confirm(`${p.author} is ${p.association} in ${p.repo}, so their PRs start no review.\n\nAllow them? This PR and their other PRs are reviewed from now on, read-only, and published as any review is. Settings > Lists has the allowed authors.`)) return;
+        if (!confirm(`${p.author} is ${p.association} in ${p.repo}, so each of their PRs is held until a screen finds it genuine, or you allow them.\n\nAllow them? This PR and their other PRs are reviewed from now on, read-only, and published as any review is. Settings > Lists has the allowed authors.`)) return;
         act(allow, `Allow ${p.author}`, 'allow the author', () => host.rpc('POST', 'run', { key: p.key }));
       });
       acts.append(allow);

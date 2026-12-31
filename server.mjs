@@ -207,7 +207,7 @@ export async function pollOnce(deps) {
       // Never run, so nothing of its to show: the row says why. One reviewed before keeps its review, and runs no more.
       // A first-time author's PR is screened first; a failed screen keeps its row, and the hourly limit spaces the retry.
       if (blocked && !BUSY.includes(e.status)) {
-        if (SC.due(e, pr, cfg)) {
+        if (SC.due(e, pr, cfg, now)) {
           if (!e.needsRun) e.changedAt = now;
           Object.assign(e, { needsRun: true, reasons: ['screen'] });
           if (e.screen?.verdict !== 'failed' && ['new', 'waiting', 'skipped'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
@@ -592,9 +592,12 @@ async function prepare(e, cfg, deps, clone, me, run) {
   if (!pr) stop({ status: 'closed', statusDetail: '', needsRun: false });
   if (SC.held(pr, cfg, me, e)) {
     const hold = () => stop({ status: 'skipped', statusDetail: SC.detail(e.screen, pr), needsRun: false, reasons: [], authorBlocked: true });
-    if (!SC.due(e, pr, cfg)) hold();
-    e.screen = await screenPr(e, pr, cfg, deps, run);
-    if (e.screen.verdict !== 'genuine') hold();
+    if (!SC.due(e, pr, cfg, deps.now())) hold();
+    e.screen = await screenPr(e, pr, cfg, deps);
+    if (e.screen.verdict !== 'genuine') {
+      run.ran = true; // it counts against the hourly limit; a genuine one leaves that to the review it leads into
+      hold();
+    }
     delete e.authorBlocked;
     run.details.push(`screened: genuine (${e.screen.why})`);
   }
@@ -1032,19 +1035,20 @@ async function approveCI(e, c, block, deps, run) {
 }
 
 // The screen: one cheap model call on a first-time author's PR. Any failure is a `failed` verdict, which holds it.
-async function screenPr(e, pr, cfg, deps, run) {
+async function screenPr(e, pr, cfg, deps) {
   const { io } = deps;
-  run.ran = true; // it counts against the hourly limit, so a failing screen is retried at most hourly
   const base = { head: pr.headSha, textHash: SC.textHash(pr), at: deps.now(), model: cfg.screenModel };
+  // The same failure again on the same PR state counts up, and SC.due backs off further each time.
+  const prev = e.screen?.verdict === 'failed' && e.screen.head === base.head && e.screen.textHash === base.textHash ? e.screen.fails ?? 1 : 0;
   try {
     const [files, user, orgs, repoDescription] = await Promise.all([io.prFiles(e.repo, pr.number), io.ghUser(pr.author), io.userOrgs(pr.author), io.repoDescription(e.repo)]);
     const packet = SC.packet({ repo: e.repo, repoDescription, pr, files, user, orgs, now: deps.now() });
     const out = await io.screen({ model: cfg.screenModel, input: fs.readFileSync(path.join(HERE, 'screen-prompt.md'), 'utf8').replace('{{PACKET}}', () => packet) });
     const v = SC.parseVerdict(out);
     if (v) return { ...base, ...v };
-    return await failed(base, `the answer was not one verdict line: ${JSON.stringify(String(out).trim().slice(0, 80))}`, cfg, deps);
+    return await failed({ ...base, fails: prev + 1 }, `the answer was not one verdict line: ${JSON.stringify(String(out).trim().slice(0, 80))}`, cfg, deps);
   } catch (err) {
-    return await failed(base, err.message, cfg, deps);
+    return await failed({ ...base, fails: prev + 1 }, err.message, cfg, deps);
   }
 }
 // What a failed screen shows on the row: why, unless that text holds a secret.
@@ -1822,7 +1826,7 @@ export function statusJson(deps) {
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, frozen: frozen(e, deps.config), title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, checksWaiting: !!e.checksWaiting, checksState: e.checksState ?? null, mode: e.mode,
-      association: e.association ?? null, authorBlocked: !!e.authorBlocked,
+      association: e.association ?? null, authorBlocked: !!e.authorBlocked, screened: e.screen?.verdict === 'genuine' ? e.screen.why : null,
       publishable: e.status === 'reviewed' && !e.published && !idle(e, deps), // the stored status: a queued or ranking row shows Publish, off
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
