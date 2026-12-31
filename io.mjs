@@ -29,13 +29,14 @@ import { isTrackedIssue } from './checks.mjs';
 const emit = process.emitWarning;
 process.emitWarning = (w, ...a) => (/SQLite/i.test(String(w?.message ?? w)) ? undefined : emit.call(process, w, ...a));
 
-export function run(cmd, args, { cwd, input } = {}) {
+export function run(cmd, args, { cwd, input, timeout } = {}) {
   return new Promise((resolve, reject) => {
-    const p = execFile(cmd, args, { cwd, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+    const p = execFile(cmd, args, { cwd, timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       if (err) return reject(new Error(`${cmd} ${args.join(' ')} failed: ${(stderr || err.message).trim()}`));
       resolve(stdout);
     });
-    if (input !== undefined) p.stdin.end(input);
+    // A child that exits before reading its input fails the write: its exit reports the failure, so the EPIPE is not thrown.
+    if (input !== undefined) p.stdin.on('error', () => {}).end(input);
   });
 }
 
@@ -129,6 +130,26 @@ export async function headJobs(repo, sha) {
     }
   }
   return out;
+}
+// The screen's reads: the PR's files with their counts and patches, its author, their public orgs, the repo's description.
+export const prFiles = async (repo, n) => (await rest(`repos/${repo}/pulls/${n}/files?per_page=100`))
+  .map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions, patch: f.patch }));
+export async function ghUser(login) {
+  const u = await ghJson(['api', `users/${login}`]);
+  return { login: u.login, type: u.type, createdAt: Date.parse(u.created_at), publicRepos: u.public_repos, followers: u.followers, bio: u.bio ?? '' };
+}
+export const userOrgs = async (login) => (await rest(`users/${login}/orgs?per_page=100`)).map((o) => o.login);
+export const repoDescription = async (repo) => (await ghJson(['api', `repos/${repo}`])).description ?? '';
+
+// The screen itself: a one-off model call with no tools, no session and an empty cwd. The CLI reads its own
+// credentials (its config, where a rotated key lands), so nothing here touches them.
+export async function screen({ model, input }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-screen-'));
+  try {
+    return await run(process.env.CLAUDE_CLI_PATH || 'claude', ['-p', '--bare', '--tools', '', '--no-session-persistence', '--model', model], { cwd: dir, input, timeout: 120000 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 export const jobLog = (repo, jobId) => run('gh', ['api', `repos/${repo}/actions/jobs/${jobId}/logs`]);
 export const rerunJob = (repo, jobId) => run('gh', ['api', '-X', 'POST', `repos/${repo}/actions/jobs/${jobId}/rerun`]);

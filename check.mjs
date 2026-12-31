@@ -62,6 +62,20 @@ const tests = [
     assert.deepEqual([{ screen: { verdict: 'genuine' } }, { screen: { verdict: 'junk' } }, {}].map((e) => SC.held(pr, cfg, 'me', e)), [false, true, true]);
     assert.equal(SC.held(pr, { ...cfg, allowAuthors: ['SYN'] }, 'me', { screen: { verdict: 'junk' } }), false, 'allowed later: junk no longer holds');
   }],
+  ['io: a failed screen still removes its temp dir', async () => {
+    const realIo = await import('./io.mjs');
+    const count = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith('pr-review-screen-')).length;
+    const before = count();
+    const old = process.env.CLAUDE_CLI_PATH;
+    process.env.CLAUDE_CLI_PATH = '/bin/false';
+    try {
+      await assert.rejects(realIo.screen({ model: 'haiku', input: 'x' }));
+    } finally {
+      if (old === undefined) delete process.env.CLAUDE_CLI_PATH;
+      else process.env.CLAUDE_CLI_PATH = old;
+    }
+    assert.equal(count(), before);
+  }],
   ['screen: the prompt has one packet slot and names both verdicts', () => {
     const t = fs.readFileSync(new URL('./screen-prompt.md', import.meta.url), 'utf8');
     assert.equal(t.split('{{PACKET}}').length, 2);
@@ -4860,6 +4874,21 @@ if (process.argv.includes('--live')) {
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
+    }],
+    ['live: the author reads and the screen CLI give real shapes, and the real prompt yields a verdict (read-only, one haiku call)', async () => {
+      const u = await io.ghUser(me);
+      assert.ok(Number.isFinite(u.createdAt) && typeof u.publicRepos === 'number' && typeof u.followers === 'number');
+      assert.ok(Array.isArray(await io.userOrgs(me)));
+      assert.equal(typeof await io.repoDescription(repo), 'string');
+      const open = await io.listOpenPRs(repo, me);
+      if (open[0]) for (const f of await io.prFiles(repo, open[0].number)) assert.ok(typeof f.path === 'string' && Number.isInteger(f.additions) && Number.isInteger(f.deletions));
+      const tmpl = fs.readFileSync(new URL('./screen-prompt.md', import.meta.url), 'utf8');
+      const input = tmpl.replace('{{PACKET}}', SC.packet({ repo: 'O/r', repoDescription: 'A Markdown builder for Sphinx',
+        pr: { number: 1, title: 'Fix crash on empty table', body: 'Empty tables raised IndexError; this returns early.', author: 'x', association: 'FIRST_TIME_CONTRIBUTOR' },
+        files: [{ path: 'builder.py', additions: 2, deletions: 0, patch: '+    if not rows:\n+        return' }],
+        user: { login: 'x', type: 'User', createdAt: Date.parse('2020-01-01'), publicRepos: 20, followers: 5, bio: '' }, orgs: [] }));
+      const out = await io.screen({ model: 'haiku', input });
+      assert.ok(SC.parseVerdict(out), `the real CLI answers with one verdict line, not: ${out.slice(0, 200)}`);
     }],
     ['live: headJobs and trackedIssues read real shapes (read-only)', async () => {
       const prs = await io.listOpenPRs(repo, me);
