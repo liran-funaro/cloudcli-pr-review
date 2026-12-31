@@ -311,10 +311,20 @@ of it.
 
 The PR is untrusted input, so:
 
-- **No review for an author who isn't a contributor yet**, unless you allow them. A PR whose
-  author is `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER` or `NONE` (no commit in the repo) and not in
-  `allowAuthors` starts no agent work: no run, no rank turn. Its row says `not a contributor` and
-  has **Allow <author>**. After a confirmation, that adds the author to `allowAuthors` in the
+- **An author who isn't a contributor yet is screened first.** A PR whose author is
+  `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER` or `NONE` (no commit in the repo) and not in
+  `allowAuthors` gets no review until a cheap model (`screenModel`, Haiku by default) screens it.
+  The screen is a one-off `claude -p` call with no tools and no session. It reads the PR's title,
+  description, files and diff (cut at 20,000 characters), the repo's description, and the author's
+  account and public orgs, all as data. **Genuine:** this PR is reviewed read-only, as a
+  contributor's is, and the row's detail says `screened: genuine (…)`. The author is not allowed
+  for their other PRs, which are each screened. **Junk** (spam, a trivial drive-by, purposeless
+  AI-written churn): the PR stays held, and its row says `held: looks like spam: …`. It is screened
+  again only when its head, title or description changes. **Any failure** (no CLI, a timeout, an
+  answer that isn't exactly one verdict line) holds it as `held: screen failed: …`, retried at most
+  hourly. A PR reviewed before its author was blocked is never screened. `screenModel: ""` turns
+  the screen off, and such PRs wait for you, as before: no run, no rank turn. A held row says why
+  and has **Allow <author>**. After a confirmation, that adds the author to `allowAuthors` in the
   config and queues the PR, and their other PRs are queued too. An allowed author's PRs run
   read-only like any untrusted one, and their reviews publish when they end, as others do. A PR
   reviewed before its author was blocked keeps its review, but its new commits start nothing. Your
@@ -550,6 +560,7 @@ writes the file itself when **Allow <author>** adds to `allowAuthors`.
 | `pollMinutes`, `perPrMinMinutes` | `10`, `60`: the poll interval, and the least time between runs of one PR |
 | `pruneDays` | `7`: how long a merged or closed PR stays before its sessions, worktree and record are removed |
 | `model` | `opus` |
+| `screenModel` | `haiku`: the model that screens a first-time author's PR before a review. `""`: no screen, and their PRs wait for you |
 | `trustedAssociations` | `["OWNER", "MEMBER", "COLLABORATOR"]`: whose PRs run in auto mode. Each is one of `OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `NONE` |
 | `allowAuthors` | `[]`: authors with no commit in the repo yet whose PRs are reviewed anyway (read-only); **Allow** on a row adds one |
 | `ignoreAuthors` | `[]`: authors whose PRs are not reviewed and whose comments start no run (bots are never reviewed) |

@@ -1293,7 +1293,7 @@ if (domAt >= 0) {
   } };
   const settingsData = { file: '/h/.config/cloudcli/pr-review.json', apiKeySet: true, repos: { 'Acme/app': '/w/app', 'Acme/lib': '/w/lib' },
     settings: { autoPublish: true, pollMinutes: 10, perPrMinMinutes: 60, pruneDays: 7, trustedAssociations: ['OWNER', 'MEMBER'], allowAuthors: ['syn'], ignoreAuthors: ['coveralls'],
-      skipLabels: ['go'], secretFiles: [], name: 'Pat', cloudcliUrl: 'http://127.0.0.1:3001', model: 'opus',
+      skipLabels: ['go'], secretFiles: [], name: 'Pat', cloudcliUrl: 'http://127.0.0.1:3001', model: 'opus', screenModel: 'haiku',
       skills: { default: ['pr-review', 'tests'], 'Acme/app': ['tests'] }, context: { 'Acme/app': ['Acme/lib', 'Other/docs@v2'] }, skillsFrom: { 'Acme/app': 997 } } };
   const c = document.getElementById('c');
   await tab.mount(c, host);
@@ -1694,9 +1694,9 @@ if (domAt >= 0) {
   const boxes = [...form.querySelectorAll('input[type="checkbox"]')];
   const checkbox = (t) => boxes.find((b) => b.parentElement.textContent.trim() === t);
   assert.deepEqual([checkbox('publish a review when it ends').checked, checkbox('OWNER').checked, checkbox('COLLABORATOR').checked], [true, true, false]);
-  assert.deepEqual(['Your name', 'CloudCLI address', 'Model', 'Prune days', 'Allowed authors', 'Ignored authors', 'Skipped labels', 'Default skills', 'Secret files',
+  assert.deepEqual(['Your name', 'CloudCLI address', 'Model', 'Screen model', 'Prune days', 'Allowed authors', 'Ignored authors', 'Skipped labels', 'Default skills', 'Secret files',
     'Acme/app: repo', 'Acme/app: clone folder', 'Acme/app: skills', 'Acme/app: context repos', 'Acme/lib: clone folder'].map((l) => by(form, l)?.value),
-  ['Pat', 'http://127.0.0.1:3001', 'opus', '7', 'syn', 'coveralls', 'go', 'pr-review, tests', '', 'Acme/app', '/w/app', 'tests', 'Acme/lib, Other/docs@v2', '/w/lib']);
+  ['Pat', 'http://127.0.0.1:3001', 'opus', 'haiku', '7', 'syn', 'coveralls', 'go', 'pr-review, tests', '', 'Acme/app', '/w/app', 'tests', 'Acme/lib, Other/docs@v2', '/w/lib']);
   const key = by(form, 'API key');
   assert.deepEqual([key.type, key.value], ['password', ''], 'the key is never shown');
   assert.match(form.textContent, /API key: set/);
@@ -1707,6 +1707,7 @@ if (domAt >= 0) {
   by(form, 'Allowed authors').value = 'syn, eve';
   by(form, 'Default skills').value = 'pr-review  development,tests';
   by(form, 'Your name').value = 'Pat Lee';
+  by(form, 'Screen model').value = ' ';
   by(form, 'Acme/lib: skills').value = 'house';
   [...form.querySelectorAll('button')].find((b) => b.textContent === 'Add repo').click();
   by(form, 'new repo: repo').value = 'Acme/new';
@@ -1720,7 +1721,7 @@ if (domAt >= 0) {
   await tick();
   assert.deepEqual(posts.at(-1), ['settings', { settings: { skillsFrom: { 'Acme/app': 'base', 'Acme/lib': 12 }, autoPublish: true, pollMinutes: 5, perPrMinMinutes: 60, pruneDays: 7,
     trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: ['syn', 'eve'], ignoreAuthors: ['coveralls'], skipLabels: ['go'], secretFiles: [],
-    name: 'Pat Lee', cloudcliUrl: 'http://127.0.0.1:3001', model: 'opus',
+    name: 'Pat Lee', cloudcliUrl: 'http://127.0.0.1:3001', model: 'opus', screenModel: '',
     repos: { 'Acme/app': '/w/app', 'Acme/lib': '/w/lib', 'Acme/new': '/w/new' },
     skills: { default: ['pr-review', 'development', 'tests'], 'Acme/app': ['tests'], 'Acme/lib': ['house'] },
     context: { 'Acme/app': ['Acme/lib', 'Other/docs@v2'] } } }], 'every setting, as typed, and no key when its field is empty');
@@ -2009,6 +2010,11 @@ for (const [name, fn] of tests) {
       getIssue: async (repo, n) => { log('getIssue', [repo, n]); return { number: n, state: 'OPEN', body: '' }; },
       createIssue: async (repo, x) => { log('createIssue', [repo, x]); return 1010; },
       updateIssue: async (repo, n, x) => { log('updateIssue', [repo, n, x]); },
+      prFiles: async () => [{ path: 'src/a.go', additions: 3, deletions: 1, patch: '@@ -1 +1 @@' }],
+      ghUser: async (l) => ({ login: l, type: 'User', createdAt: T - 400 * 864e5, publicRepos: 12, followers: 3, bio: '' }),
+      userOrgs: async () => [],
+      repoDescription: async () => 'A test repo',
+      screen: async (a) => { log('screen', a); return '{"verdict":"genuine","why":"fixes a real bug"}'; },
       defaultBranch: async () => 'main',
       refCopy: async (dir, repo) => { log('refCopy', [dir, repo]); return 'c0ffee1234'; },
       pendingReview: async () => null,
@@ -2026,7 +2032,7 @@ for (const [name, fn] of tests) {
       deleteRefs: async (c, num) => { log('deleteRefs', num); log('order', 'refs'); },
       ...over,
     };
-    const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [], skipLabels: ['go'],
+    const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [], skipLabels: ['go'], screenModel: '',
       skills: { default: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'] } }, paths };
     const wt = `${clone}.pr-review.1`;
     return {
@@ -2752,6 +2758,76 @@ for (const [name, fn] of tests) {
       await S.pollOnce(w.deps);
       assert.deepEqual([pr(2).authorBlocked, pr(3).status], [undefined, 'skipped'], 'a poll keeps syn allowed');
     }],
+    ...(() => {
+      // The screen: a held first-time author's PR judged by a cheap model before any review.
+      const first = { author: 'syn', association: 'FIRST_TIME_CONTRIBUTOR' };
+      const on = (w) => { w.deps.config.screenModel = 'haiku'; return w; };
+      return [
+        ['screen: a new author\'s PR is screened, and genuine goes on into a read-only review', async () => {
+          const w = on(world({ prs: { [REPO]: [mkPr(1, first)] }, entries: {} }));
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.pr1().needsRun, w.pr1().reasons, w.pr1().status], [true, ['screen'], 'waiting']);
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.calls.screen.length, w.calls.screen[0].model], [1, 'haiku']);
+          assert.match(w.calls.screen[0].input, /t1/);
+          assert.deepEqual([w.pr1().status, w.calls.runAgent[0].mode, w.pr1().authorBlocked], ['reviewed', 'default', undefined]);
+          assert.match(w.pr1().statusDetail, /screened: genuine \(fixes a real bug\)/);
+          assert.deepEqual(w.deps.config.allowAuthors ?? [], [], 'the author is not allowed for later PRs');
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.pr1().authorBlocked, w.calls.screen.length], [undefined, 1], 'genuine covers the PR');
+        }],
+        ['screen: junk holds the PR with the reason, and only a new head or text screens it again', async () => {
+          const open = [mkPr(1, first)];
+          const w = on(world({ prs: { [REPO]: open }, entries: {}, io: { screen: async (a) => { w.calls.screen = [...(w.calls.screen ?? []), a]; return '{"verdict":"junk","why":"adds a casino link"}'; } } }));
+          await S.pollOnce(w.deps);
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.pr1().authorBlocked, w.calls.runAgent], ['skipped', 'held: looks like spam: adds a casino link', true, undefined]);
+          await S.pollOnce(w.deps);
+          assert.equal(w.pr1().needsRun, false, 'nothing changed: not again');
+          open[0] = mkPr(1, { ...first, body: 'now with a real description' });
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.pr1().needsRun, w.pr1().reasons], [true, ['screen']]);
+        }],
+        ['screen: every failure holds the PR and counts as a run', async () => {
+          for (const io of [{ screen: async () => { throw new Error('claude -p failed: timed out'); } }, { screen: async () => '```json\n{"verdict":"genuine","why":"x"}\n```' },
+            { screen: async () => '{"verdict":"maybe","why":"x"}' }, { ghUser: async () => { throw new Error('HTTP 404'); } }]) {
+            const w = on(world({ prs: { [REPO]: [mkPr(1, first)] }, entries: {}, io }));
+            await S.pollOnce(w.deps);
+            await S.runOne(K, w.deps);
+            assert.deepEqual([w.pr1().status, w.calls.runAgent, w.pr1().lastRunAt], ['skipped', undefined, T], JSON.stringify(Object.keys(io)));
+            assert.match(w.pr1().statusDetail, /^held: screen failed: /);
+            await S.pollOnce(w.deps);
+            assert.deepEqual([w.pr1().needsRun, w.pr1().status], [true, 'skipped'], 'queued again, the row still says why; the hourly limit spaces it');
+          }
+        }],
+        ['screen: a PR reviewed before and blocked later is never screened', async () => {
+          const w = on(world({ prs: { [REPO]: [mkPr(1, { author: 'syn', association: 'NONE' })] }, entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', sessionId: 's1' }) }));
+          await S.pollOnce(w.deps);
+          w.deps.state.prs[K].needsRun = true;
+          await S.runOne(K, w.deps);
+          assert.equal(w.calls.screen, undefined);
+          assert.match(w.pr1().statusDetail, /^not a contributor/);
+        }],
+        ['screen: Review now on a junk PR allows its author', async () => {
+          const w = on(world({ prs: { [REPO]: [mkPr(1, first)] }, entries: {}, replies: [block({ body: 'review', comments: [] })],
+            io: { screen: async () => '{"verdict":"junk","why":"spam"}' } }));
+          fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+          await S.pollOnce(w.deps);
+          await S.runOne(K, w.deps);
+          assert.equal((await S.handle(w.deps, 'POST', '/run', { key: K })).error, undefined);
+          await S.settled();
+          assert.deepEqual([JSON.parse(fs.readFileSync(w.paths.config, 'utf8')).allowAuthors, w.pr1().status], [['syn'], 'reviewed']);
+        }],
+        ['settings: screenModel is a model name, or "" for no screen', async () => {
+          assert.equal(S.normalizeConfig({}).screenModel, 'haiku');
+          const w = world();
+          fs.writeFileSync(w.paths.config, JSON.stringify({ apiKey: 'k', repos: { [REPO]: w.clone } }), { mode: 0o600 });
+          const save = (settings) => S.handle(w.deps, 'POST', '/settings', { settings });
+          for (const bad of [' haiku', 3]) assert.match((await save({ screenModel: bad })).error, /screenModel must be a model name, or "" to turn the screen off/);
+          for (const good of ['', 'haiku']) assert.equal((await save({ screenModel: good })).error, undefined, good);
+        }],
+      ];
+    })(),
     ...(() => {
       // The fix loop on the user's own #1: his draft has c1, the fixer is s-fix in the clone.
       const ME = 'pat';
@@ -3749,7 +3825,7 @@ for (const [name, fn] of tests) {
       const got = await S.handle(w.deps, 'GET', '/settings');
       assert.ok(!JSON.stringify(got).includes('cloudcli-key-123456'), 'the key never reaches the tab');
       assert.deepEqual([got.apiKeySet, got.repos, got.file, got.settings.pollMinutes, got.settings.skillsFrom, Object.keys(got.settings).sort()],
-        [true, { [REPO]: w.clone }, w.paths.config, 10, {}, ['allowAuthors', 'autoPublish', 'cloudcliUrl', 'context', 'ignoreAuthors', 'model', 'name', 'perPrMinMinutes', 'pollMinutes', 'pruneDays', 'secretFiles', 'skills', 'skillsFrom', 'skipLabels', 'trustedAssociations']], 'defaults filled in');
+        [true, { [REPO]: w.clone }, w.paths.config, 10, {}, ['allowAuthors', 'autoPublish', 'cloudcliUrl', 'context', 'ignoreAuthors', 'model', 'name', 'perPrMinMinutes', 'pollMinutes', 'pruneDays', 'screenModel', 'secretFiles', 'skills', 'skillsFrom', 'skipLabels', 'trustedAssociations']], 'defaults filled in');
       const save = (settings) => S.handle(w.deps, 'POST', '/settings', { settings });
       const file = () => JSON.parse(fs.readFileSync(w.paths.config, 'utf8'));
       for (const [bad, why] of [[{ pollMinutes: 0 }, /pollMinutes must be a whole number of minutes, 1 or more/], [{ perPrMinMinutes: 1.5 }, /perPrMinMinutes must be/],

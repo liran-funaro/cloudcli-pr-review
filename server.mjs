@@ -17,6 +17,7 @@ import * as C from './compat.mjs';
 import * as F from './fix.mjs';
 import * as LP from './loop.mjs';
 import * as CK from './checks.mjs';
+import * as SC from './screen.mjs';
 import { inboxName } from './handoff.mjs';
 
 const MIN = 60000;
@@ -24,7 +25,7 @@ const DAY = 24 * 60 * MIN;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUSY = ['running', 'slow'];
 const DEFAULTS = {
-  repos: {}, apiKey: '', name: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
+  repos: {}, apiKey: '', name: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus', screenModel: 'haiku',
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: [], ignoreAuthors: [], promptFile: null,
   secretFiles: [], pruneDays: 7, skills: { default: [] },
   autoPublish: true, skipLabels: [],
@@ -66,6 +67,7 @@ const REASONS = {
   manual: 'the user asked for a fresh review',
   handoff: 'the fixer handed off: read handoff.md, then review the new head',
   skills: 'the review skills changed: invoke them again, and review the whole PR against them, not only what changed since your last review',
+  screen: 'a new author\'s PR, screened before the review',
   checks: 'checks failed: read checks.md and judge each failure as the prompt\'s "Failed checks" says',
 };
 
@@ -199,13 +201,20 @@ export async function pollOnce(deps) {
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first && pr.author !== opts.me, changedAt: now });
       Object.assign(e, { title: pr.title, headRef: pr.headRef, nodeId: pr.nodeId, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
-      const blocked = L.authorBlocked(pr, cfg, opts.me);
+      const blocked = SC.held(pr, cfg, opts.me, e); // a genuine screen lifts it for this PR
       if (blocked) e.authorBlocked = true;
       else delete e.authorBlocked;
       // Never run, so nothing of its to show: the row says why. One reviewed before keeps its review, and runs no more.
+      // A first-time author's PR is screened first; a failed screen keeps its row, and the hourly limit spaces the retry.
       if (blocked && !BUSY.includes(e.status)) {
-        e.needsRun = false;
-        if (['new', 'waiting'].includes(e.status)) Object.assign(e, { status: 'skipped', statusDetail: L.blockedDetail(pr) });
+        if (SC.due(e, pr, cfg)) {
+          if (!e.needsRun) e.changedAt = now;
+          Object.assign(e, { needsRun: true, reasons: ['screen'] });
+          if (e.screen?.verdict !== 'failed' && ['new', 'waiting', 'skipped'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
+        } else {
+          e.needsRun = false;
+          if (['new', 'waiting'].includes(e.status)) Object.assign(e, { status: 'skipped', statusDetail: SC.detail(e.screen, pr) });
+        }
       }
       // GitHub computes mergeability lazily: UNKNOWN until a query asks, so the last known state stands until then.
       if (pr.mergeState && pr.mergeState !== 'UNKNOWN') e.mergeState = pr.mergeState;
@@ -239,7 +248,7 @@ export async function pollOnce(deps) {
     });
     for (const [i, pr] of open.entries()) {
       const e = state.prs[L.prKey(repo, pr.number)];
-      if (!BUSY.includes(e.status)) await ciPoll(e, pr, jobs[i], deps, { blocked: L.authorBlocked(pr, cfg, opts.me), now });
+      if (!BUSY.includes(e.status)) await ciPoll(e, pr, jobs[i], deps, { blocked: SC.held(pr, cfg, opts.me, e), now });
     }
     // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
     // `closed` without `mergeChecked`, so a later poll asks again.
@@ -581,7 +590,14 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const open = await io.listOpenPRs(e.repo, me);
   const pr = open.find((p) => p.number === n);
   if (!pr) stop({ status: 'closed', statusDetail: '', needsRun: false });
-  if (L.authorBlocked(pr, cfg, me)) stop({ status: 'skipped', statusDetail: L.blockedDetail(pr), needsRun: false, reasons: [], authorBlocked: true });
+  if (SC.held(pr, cfg, me, e)) {
+    const hold = () => stop({ status: 'skipped', statusDetail: SC.detail(e.screen, pr), needsRun: false, reasons: [], authorBlocked: true });
+    if (!SC.due(e, pr, cfg)) hold();
+    e.screen = await screenPr(e, pr, cfg, deps, run);
+    if (e.screen.verdict !== 'genuine') hold();
+    delete e.authorBlocked;
+    run.details.push(`screened: genuine (${e.screen.why})`);
+  }
   // Reopened, but what was put away is not all back yet (its session may still be in the clone).
   if (e.ended) stop({ status: 'waiting', statusDetail: 'reopened: its sessions are not back in place yet; retried on a later poll' });
   const head = await io.fetchHead(clone, e.repo, n, pr.baseRef);
@@ -1013,6 +1029,22 @@ async function approveCI(e, c, block, deps, run) {
   }
   if (n) run.details.push(`approved ${n} CI run${n > 1 ? 's' : ''}`);
   if (n === c.ciWaiting.length) e.checksWaiting = false;
+}
+
+// The screen: one cheap model call on a first-time author's PR. Any failure is a `failed` verdict, which holds it.
+async function screenPr(e, pr, cfg, deps, run) {
+  const { io } = deps;
+  run.ran = true; // it counts against the hourly limit, so a failing screen is retried at most hourly
+  const base = { head: pr.headSha, textHash: SC.textHash(pr), at: deps.now(), model: cfg.screenModel };
+  try {
+    const [files, user, orgs, repoDescription] = await Promise.all([io.prFiles(e.repo, pr.number), io.ghUser(pr.author), io.userOrgs(pr.author), io.repoDescription(e.repo)]);
+    const packet = SC.packet({ repo: e.repo, repoDescription, pr, files, user, orgs });
+    const out = await io.screen({ model: cfg.screenModel, input: fs.readFileSync(path.join(HERE, 'screen-prompt.md'), 'utf8').replace('{{PACKET}}', () => packet) });
+    const v = SC.parseVerdict(out);
+    return { ...base, ...(v ?? { verdict: 'failed', why: 'the answer was not one verdict line' }) };
+  } catch (err) {
+    return { ...base, verdict: 'failed', why: err.message.slice(0, 160) };
+  }
 }
 
 // checks.md: each failed job the agent judges, with its log as data, and the failed checks of other apps.
@@ -1865,6 +1897,7 @@ const SETTINGS = {
   name: (v) => (typeof v === 'string' && v.length <= 100 && !/[<\r\n]/.test(v) ? null : 'must be a name of up to 100 characters, with no "<" or line break'),
   cloudcliUrl: (v) => (typeof v === 'string' && /^https?:\/\/[^\s/]+/.test(v) ? null : 'must be an http:// or https:// address'),
   model: (v) => (typeof v === 'string' && v.trim() && v.trim() === v ? null : 'must be a model name'),
+  screenModel: (v) => (v === '' || SETTINGS.model(v) === null ? null : 'must be a model name, or "" to turn the screen off'),
   apiKey: (v) => (typeof v === 'string' ? null : 'must be a string'),
   skills: (v, repos) => (isMap(v) && Object.entries(v).every(([r, l]) => (r === 'default' || repos.includes(r)) && !names(l))
     ? null : 'must give "default" or a configured repo a list of skill names'),

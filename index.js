@@ -639,7 +639,7 @@ function build(root, host) {
     const trusted = ASSOCIATIONS.map((a) => [a, ...check(a, s.trustedAssociations.includes(a))]);
     const allowed = list('Allowed authors', s.allowAuthors), ignore = list('Ignored authors', s.ignoreAuthors), skip = list('Skipped labels', s.skipLabels);
     const defaults = list('Default skills', s.skills?.default), secrets = list('Secret files', s.secretFiles);
-    const name = text('Your name', s.name), url = text('CloudCLI address', s.cloudcliUrl), model = text('Model', s.model);
+    const name = text('Your name', s.name), url = text('CloudCLI address', s.cloudcliUrl), model = text('Model', s.model), screenModel = text('Screen model', s.screenModel);
     const key = input({ type: 'password', autocomplete: 'off', 'aria-label': 'API key' }, '');
     const save = el('button', { type: 'submit', text: 'Save' });
     const cancel = el('button', { type: 'button', text: 'Cancel' });
@@ -648,7 +648,7 @@ function build(root, host) {
       settingsError && el('p', { class: 'err', text: settingsError }),
       set('You and CloudCLI', field('Your name', name, 'As reviews say it on GitHub ("posted from …\'s account"). Empty: your GitHub profile name.'),
         field('CloudCLI address', url), field('API key', key, `API key: ${d.apiKeySet ? 'set' : 'not set'}. Type a new one to replace it (Settings > API & Tokens); left empty, it stays.`),
-        field('Model', model)),
+        field('Model', model), field('Screen model', screenModel, 'The cheap model that screens a first-time author\'s PR before a review. Empty: their PRs wait for you, as before.')),
       set('Repos', rowsBox, addRepo),
       set('Review skills', el('p', { class: 'hint', text: 'Where each repo\'s review skills come from. A PR that is no longer open falls back to the base branch.' }), ...skills.map((x) => x.el),
         field('Default skills', defaults, 'For a repo with none of its own. The plugin checks the agent invoked them. Empty: general judgment.')),
@@ -675,7 +675,7 @@ function build(root, host) {
         autoPublish: auto.checked, pollMinutes: Number(poll.value), perPrMinMinutes: Number(perPr.value), pruneDays: Number(prune.value),
         trustedAssociations: trusted.filter((t) => t[1].checked).map((t) => t[0]),
         allowAuthors: names(allowed), ignoreAuthors: names(ignore), skipLabels: names(skip), secretFiles: names(secrets),
-        name: name.value.trim(), cloudcliUrl: url.value.trim(), model: model.value.trim(),
+        name: name.value.trim(), cloudcliUrl: url.value.trim(), model: model.value.trim(), screenModel: screenModel.value.trim(),
         repos: Object.fromEntries(live.map((x) => [x.repo.value.trim(), x.folder.value.trim()])),
         skills: { default: names(defaults), ...per('skills') }, context: per('context'),
         ...(key.value ? { apiKey: key.value } : {}),
