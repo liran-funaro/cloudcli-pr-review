@@ -1038,13 +1038,19 @@ async function screenPr(e, pr, cfg, deps, run) {
   const base = { head: pr.headSha, textHash: SC.textHash(pr), at: deps.now(), model: cfg.screenModel };
   try {
     const [files, user, orgs, repoDescription] = await Promise.all([io.prFiles(e.repo, pr.number), io.ghUser(pr.author), io.userOrgs(pr.author), io.repoDescription(e.repo)]);
-    const packet = SC.packet({ repo: e.repo, repoDescription, pr, files, user, orgs });
+    const packet = SC.packet({ repo: e.repo, repoDescription, pr, files, user, orgs, now: deps.now() });
     const out = await io.screen({ model: cfg.screenModel, input: fs.readFileSync(path.join(HERE, 'screen-prompt.md'), 'utf8').replace('{{PACKET}}', () => packet) });
     const v = SC.parseVerdict(out);
-    return { ...base, ...(v ?? { verdict: 'failed', why: 'the answer was not one verdict line' }) };
+    if (v) return { ...base, ...v };
+    return await failed(base, `the answer was not one verdict line: ${JSON.stringify(String(out).trim().slice(0, 80))}`, cfg, deps);
   } catch (err) {
-    return { ...base, verdict: 'failed', why: err.message.slice(0, 160) };
+    return await failed(base, err.message, cfg, deps);
   }
+}
+// What a failed screen shows on the row: why, unless that text holds a secret.
+async function failed(base, why, cfg, deps) {
+  const leaked = L.findSecrets(why, await secretsFor(cfg, deps));
+  return { ...base, verdict: 'failed', why: leaked ? `its error text held a secret (value of ${leaked})` : why.slice(0, 160) };
 }
 
 // checks.md: each failed job the agent judges, with its log as data, and the failed checks of other apps.

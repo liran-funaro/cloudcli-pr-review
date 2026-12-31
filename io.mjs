@@ -32,7 +32,7 @@ process.emitWarning = (w, ...a) => (/SQLite/i.test(String(w?.message ?? w)) ? un
 export function run(cmd, args, { cwd, input, timeout } = {}) {
   return new Promise((resolve, reject) => {
     const p = execFile(cmd, args, { cwd, timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(`${cmd} ${args.join(' ')} failed: ${(stderr || err.message).trim()}`));
+      if (err) return reject(Object.assign(new Error(`${cmd} ${args.join(' ')} failed: ${(stderr || err.message).trim()}`), { killed: err.killed, stdout, stderr }));
       resolve(stdout);
     });
     // A child that exits before reading its input fails the write: its exit reports the failure, so the EPIPE is not thrown.
@@ -143,10 +143,14 @@ export const repoDescription = async (repo) => (await ghJson(['api', `repos/${re
 
 // The screen itself: a one-off model call with no tools, no session and an empty cwd. The CLI reads its own
 // credentials (its config, where a rotated key lands), so nothing here touches them.
-export async function screen({ model, input }) {
+// A failure says why in the CLI's own words (its first line of stderr, else of stdout), or that it timed out.
+export async function screen({ model, input, timeout = 120000 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-screen-'));
+  const first = (s) => String(s ?? '').trim().split('\n')[0];
   try {
-    return await run(process.env.CLAUDE_CLI_PATH || 'claude', ['-p', '--bare', '--tools', '', '--no-session-persistence', '--model', model], { cwd: dir, input, timeout: 120000 });
+    return await run(process.env.CLAUDE_CLI_PATH || 'claude', ['-p', '--bare', '--tools', '', '--no-session-persistence', '--model', model], { cwd: dir, input, timeout });
+  } catch (err) {
+    throw new Error(err.killed ? `timed out after ${timeout / 1000} s` : first(err.stderr) || first(err.stdout) || err.message);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

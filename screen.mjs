@@ -23,14 +23,16 @@ export const detail = (screen, pr) => (screen?.verdict === 'junk' ? `held: looks
   : screen?.verdict === 'failed' ? `held: screen failed: ${screen.why}`.slice(0, 200) : L.blockedDetail(pr));
 
 // What the model reads. Every field the author wrote is fenced as data; the diff is cut at DIFF_CAP.
-export function packet({ repo, repoDescription, pr, files, user, orgs }) {
+// `now` gives the account's age: the model does not know today's date.
+export function packet({ repo, repoDescription, pr, files, user, orgs, now }) {
+  const days = Math.max(0, Math.floor((now - user.createdAt) / 864e5));
   let diff = files.map((f) => (f.patch ? `--- ${f.path}\n${f.patch}` : '')).filter(Boolean).join('\n');
   const cut = diff.length > DIFF_CAP;
   if (cut) diff = diff.slice(0, DIFF_CAP);
   return [
     `## The repository\n${repo}: ${fenced(repoDescription || '(no description)')}`,
     `## The PR\n#${pr.number} by ${pr.author} (${pr.association})\nTitle: ${fenced(pr.title)}\nDescription: ${fenced(pr.body || '(none)')}`,
-    `## The author\nLogin: ${fenced(user.login)}\nAccount type: ${user.type}\nAccount created: ${new Date(user.createdAt).toISOString().slice(0, 10)}\n`
+    `## The author\nLogin: ${fenced(user.login)}\nAccount type: ${user.type}\nAccount created: ${new Date(user.createdAt).toISOString().slice(0, 10)} (${days} day${days === 1 ? '' : 's'} old)\n`
       + `Public repos: ${user.publicRepos}\nFollowers: ${user.followers}\nBio: ${fenced(user.bio || '(none)')}`,
     `## The author's public organizations\n${orgs.length ? orgs.map((o) => fenced(o)).join('\n') : '(none shown)'}`,
     `## Files changed (${files.length})\n${files.map((f) => `${fenced(f.path)} +${f.additions} -${f.deletions}`).join('\n')}`,
